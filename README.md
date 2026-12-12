@@ -1,28 +1,35 @@
 # קרדיט יומי
 
-אפליקציית אנדרואיד פשוטה לניהול הוצאות יומיות:
+אפליקציית אנדרואיד לניהול הוצאות יומיות:
 
 - כל יום מתווסף קרדיט יומי קבוע; יתרה שלא נוצלה עוברת ליום הבא
 - רושמים הוצאה עם סכום והערה — הסכום יורד מהקרדיט
-- התיעוד נשמר **רק במכשיר** (אין סנכרון ל-Drive)
-- כפתור עדכון (`↻`) בפינה למעלה משמאל בודק ב-GitHub, מוריד ומתקין לבד (פעם אחת צריך לאשר התקנות מאפליקציה זו)
+- סנכרון ל-**Google Drive** (תיקייה `קרדיט יומי`: `credit-data.json` + `הוצאות.csv`)
+- כפתור עדכון (`↻`) מוריד ומתקין מ-GitHub Releases
 
 - חבילה: `com.yotam.receipts`
 - כל push ל-`main` בונה APK חתום ומפרסם GitHub Release (`v1.0.<מספר הרצה>`)
 
-## התקנה ועדכונים
+## הגדרה חד-פעמית ב-Google Cloud (חובה לסנכרון Drive)
 
-### דרך Obtainium (מומלץ)
+1. [console.cloud.google.com](https://console.cloud.google.com) → פרויקט חדש.
+2. **APIs & Services → Library** → **Google Drive API** → Enable.
+3. **Google Auth Platform / OAuth consent screen**: External. מומלץ Publish app.
+4. **Clients → Create client → Android**:
+   - Package name: `com.yotam.receipts`
+   - SHA-1: `95:73:1F:F1:CE:70:A5:F1:8B:03:E8:0C:10:2F:41:45:18:C7:FB:D3`
 
-1. להתקין [Obtainium](https://github.com/ImranR98/Obtainium/releases) — קובץ `app-arm64-v8a-release.apk`.
-2. Add App → `https://github.com/yotam-biu/receipts-drive` → Install.
-3. כשיש גרסה חדשה, Obtainium מציע לעדכן. אפשר גם מהאפליקציה עצמה: **בדוק עדכון**.
+בלי זה, לחיצה על «סנכרן ל-Google Drive» תיכשל עם הודעת רישום.
 
-### ידני
+## עדכונים בטלפון
 
-להוריד את ה-APK מעמוד ה-[Releases](https://github.com/yotam-biu/receipts-drive/releases) ולהתקין מעל הגרסה הקודמת.
+לחץ `↻` באפליקציה → אם יש גרסה חדשה → **התקן**.  
+(פעם ראשונה: לאשר התקנות ממקור «קרדיט יומי».)
+
+אפשר גם דרך [Obtainium](https://github.com/ImranR98/Obtainium/releases) עם  
+`https://github.com/yotam-biu/receipts-drive`.
 
 ## חתימה
 
-ה-APK נחתם ב-CI עם keystore ב-GitHub Secrets.
+ה-APK נחתם ב-CI עם keystore ב-GitHub Secrets.  
 העותק המקורי ב-`~/.android-keys/` — **לגבות אותו**.

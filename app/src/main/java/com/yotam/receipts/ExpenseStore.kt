@@ -6,6 +6,7 @@ import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 data class Expense(
@@ -62,7 +63,6 @@ class ExpenseStore(context: Context) {
         return all().filter { it.day == today }
     }
 
-    /** Opening credit for today after rolling unused balance from previous days. */
     fun openingTodayAgorot(): Int {
         ensureSettled()
         return prefs.getInt(KEY_OPENING, DAILY_CREDIT_AGOROT)
@@ -72,11 +72,8 @@ class ExpenseStore(context: Context) {
 
     fun carriedOverAgorot(): Int = openingTodayAgorot() - DAILY_CREDIT_AGOROT
 
-    /**
-     * When the calendar day advances: leftover (opening − spent) becomes part of
-     * tomorrow's budget together with a fresh daily credit. Skipped days get the daily credit each
-     * with no spend, so unused credit keeps stacking.
-     */
+    fun localUpdatedAt(): Long = prefs.getLong(KEY_UPDATED_AT, 0L)
+
     fun ensureSettled() {
         val today = LocalDate.now()
         if (!prefs.contains(KEY_BALANCE_DAY)) {
@@ -102,6 +99,84 @@ class ExpenseStore(context: Context) {
             .putString(KEY_BALANCE_DAY, today.toString())
             .putInt(KEY_OPENING, opening)
             .apply()
+        touchUpdatedAt()
+    }
+
+    fun toSnapshotJson(): JSONObject {
+        ensureSettled()
+        val arr = JSONArray()
+        all().forEach { e ->
+            arr.put(
+                JSONObject()
+                    .put("id", e.id)
+                    .put("amountAgorot", e.amountAgorot)
+                    .put("note", e.note)
+                    .put("createdAtMs", e.createdAtMs),
+            )
+        }
+        return JSONObject()
+            .put("updatedAt", localUpdatedAt().takeIf { it > 0 } ?: System.currentTimeMillis())
+            .put("balanceDay", prefs.getString(KEY_BALANCE_DAY, LocalDate.now().toString()))
+            .put("openingAgorot", prefs.getInt(KEY_OPENING, DAILY_CREDIT_AGOROT))
+            .put("expenses", arr)
+    }
+
+    fun toCsv(): String {
+        val dateFmt = DateTimeFormatter.ofPattern("yyyy-MM-dd")
+        val timeFmt = DateTimeFormatter.ofPattern("HH:mm")
+        val zone = ZoneId.systemDefault()
+        val sb = StringBuilder("date,time,amount_ils,note,id\n")
+        all().sortedBy { it.createdAtMs }.forEach { e ->
+            val zdt = Instant.ofEpochMilli(e.createdAtMs).atZone(zone)
+            val note = e.note.replace("\"", "\"\"")
+            sb.append(zdt.format(dateFmt)).append(',')
+                .append(zdt.format(timeFmt)).append(',')
+                .append("%.2f".format(java.util.Locale.US, e.amountAgorot / 100.0)).append(',')
+                .append('"').append(note).append('"').append(',')
+                .append(e.id).append('\n')
+        }
+        return sb.toString()
+    }
+
+    /** Replace local state from a Drive snapshot. Returns true if applied. */
+    fun importSnapshot(json: JSONObject): Boolean {
+        val remoteUpdated = json.optLong("updatedAt", 0L)
+        val localUpdated = localUpdatedAt()
+        if (remoteUpdated > 0 && localUpdated > 0 && remoteUpdated <= localUpdated && all().isNotEmpty()) {
+            return false
+        }
+        val arr = json.optJSONArray("expenses") ?: JSONArray()
+        val expenses = buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                add(
+                    Expense(
+                        id = o.getString("id"),
+                        amountAgorot = o.getInt("amountAgorot"),
+                        note = o.optString("note", ""),
+                        createdAtMs = o.getLong("createdAtMs"),
+                    ),
+                )
+            }
+        }
+        val editor = prefs.edit()
+            .putString(KEY_EXPENSES, JSONArray().also { a ->
+                expenses.forEach { e ->
+                    a.put(
+                        JSONObject()
+                            .put("id", e.id)
+                            .put("amountAgorot", e.amountAgorot)
+                            .put("note", e.note)
+                            .put("createdAtMs", e.createdAtMs),
+                    )
+                }
+            }.toString())
+        if (json.has("balanceDay")) editor.putString(KEY_BALANCE_DAY, json.getString("balanceDay"))
+        if (json.has("openingAgorot")) editor.putInt(KEY_OPENING, json.getInt("openingAgorot"))
+        editor.putLong(KEY_UPDATED_AT, remoteUpdated.takeIf { it > 0 } ?: System.currentTimeMillis())
+        editor.apply()
+        ensureSettled()
+        return true
     }
 
     private fun save(items: List<Expense>) {
@@ -115,7 +190,14 @@ class ExpenseStore(context: Context) {
                     .put("createdAtMs", e.createdAtMs),
             )
         }
-        prefs.edit().putString(KEY_EXPENSES, arr.toString()).apply()
+        prefs.edit()
+            .putString(KEY_EXPENSES, arr.toString())
+            .putLong(KEY_UPDATED_AT, System.currentTimeMillis())
+            .apply()
+    }
+
+    private fun touchUpdatedAt() {
+        prefs.edit().putLong(KEY_UPDATED_AT, System.currentTimeMillis()).apply()
     }
 
     companion object {
@@ -125,5 +207,6 @@ class ExpenseStore(context: Context) {
         private const val KEY_EXPENSES = "expenses"
         private const val KEY_BALANCE_DAY = "balance_day"
         private const val KEY_OPENING = "opening_agorot"
+        private const val KEY_UPDATED_AT = "updated_at"
     }
 }
