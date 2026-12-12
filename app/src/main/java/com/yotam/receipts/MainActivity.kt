@@ -8,8 +8,8 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.core.content.FileProvider
-import java.io.File
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,6 +32,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -56,19 +57,30 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
+import com.google.android.gms.common.api.Scope
+import java.io.File
 import java.text.NumberFormat
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var store: ExpenseStore
+    private lateinit var driveSync: DriveSync
     private var expenses by mutableStateOf<List<Expense>>(emptyList())
     private var remainingAgorot by mutableStateOf(ExpenseStore.DAILY_CREDIT_AGOROT)
     private var openingAgorot by mutableStateOf(ExpenseStore.DAILY_CREDIT_AGOROT)
@@ -78,12 +90,32 @@ class MainActivity : ComponentActivity() {
     private var updateBusy by mutableStateOf(false)
     private var pendingUpdate by mutableStateOf<UpdateInfo?>(null)
     private var waitingInstallPermission = false
+    private var driveStatus by mutableStateOf("Drive לא מחובר")
+    private var driveBusy by mutableStateOf(false)
+    private var driveFolderUrl by mutableStateOf<String?>(null)
+    private var authDeferred: CompletableDeferred<String?>? = null
+
+    private val authLauncher =
+        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
+            val token = result.data?.let { data ->
+                try {
+                    Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(data).accessToken
+                } catch (_: ApiException) {
+                    null
+                }
+            }
+            authDeferred?.complete(token)
+            authDeferred = null
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         store = ExpenseStore(this)
+        driveSync = DriveSync(this, store)
         versionName = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+        driveFolderUrl = driveSync.folderUrl
+        if (driveFolderUrl != null) driveStatus = "מחובר ל-Drive"
         refresh()
 
         setContent {
@@ -92,6 +124,11 @@ class MainActivity : ComponentActivity() {
                     Screen()
                 }
             }
+        }
+
+        // Quiet pull/push if already authorized (no UI prompt if token cached)
+        lifecycleScope.launch {
+            trySilentDriveSync()
         }
     }
 
@@ -110,6 +147,7 @@ class MainActivity : ComponentActivity() {
         remainingAgorot = store.remainingTodayAgorot()
         openingAgorot = store.openingTodayAgorot()
         carriedAgorot = store.carriedOverAgorot()
+        driveFolderUrl = driveSync.folderUrl
     }
 
     private fun addExpense(amountText: String, note: String): String? {
@@ -119,12 +157,81 @@ class MainActivity : ComponentActivity() {
         if (amount > 100_000) return "סכום גדול מדי"
         store.add(amount, note)
         refresh()
+        syncDrive(showErrors = false)
         return null
     }
 
     private fun deleteExpense(id: String) {
         store.delete(id)
         refresh()
+        syncDrive(showErrors = false)
+    }
+
+    private fun syncDrive(showErrors: Boolean) {
+        if (driveBusy) return
+        driveBusy = true
+        if (showErrors) driveStatus = "מסנכרן ל-Drive…"
+        lifecycleScope.launch {
+            try {
+                val token = accessToken(interactive = showErrors)
+                if (token == null) {
+                    if (showErrors) driveStatus = "צריך לאשר גישה ל-Drive"
+                    return@launch
+                }
+                withContext(Dispatchers.IO) { driveSync.sync(token) }
+                refresh()
+                driveStatus = "סונכרן ל-Drive ✓"
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (showErrors) driveStatus = describeDriveError(e)
+            } finally {
+                driveBusy = false
+            }
+        }
+    }
+
+    private suspend fun trySilentDriveSync() {
+        try {
+            val token = accessToken(interactive = false) ?: return
+            driveBusy = true
+            withContext(Dispatchers.IO) { driveSync.sync(token) }
+            refresh()
+            driveStatus = "סונכרן ל-Drive ✓"
+        } catch (_: Exception) {
+            // stay quiet on startup
+        } finally {
+            driveBusy = false
+        }
+    }
+
+    private suspend fun accessToken(interactive: Boolean): String? {
+        val request = AuthorizationRequest.builder()
+            .setRequestedScopes(listOf(Scope(DRIVE_FILE_SCOPE)))
+            .build()
+        val result = Identity.getAuthorizationClient(this).authorize(request).await()
+        val pending = result.pendingIntent
+        if (result.hasResolution() && pending != null) {
+            if (!interactive) return null
+            val deferred = CompletableDeferred<String?>()
+            authDeferred = deferred
+            authLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+            return deferred.await()
+        }
+        return result.accessToken
+    }
+
+    private fun describeDriveError(e: Exception): String = when {
+        e is ApiException && e.statusCode == CommonStatusCodes.DEVELOPER_ERROR ->
+            "האפליקציה לא רשומה ב-Google Cloud (שם חבילה / SHA-1)"
+        e is ApiException && e.statusCode == CommonStatusCodes.NETWORK_ERROR -> "אין חיבור לרשת"
+        e is DriveException -> "שגיאת Drive (${e.code})"
+        e is java.io.IOException -> "שגיאת רשת"
+        else -> e.message?.take(80) ?: "סנכרון נכשל"
+    }
+
+    private fun openUrl(url: String) {
+        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     }
 
     private fun checkForUpdate() {
@@ -142,7 +249,7 @@ class MainActivity : ComponentActivity() {
                 } else {
                     updateMessage = "מעודכן ($current)"
                 }
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 updateMessage = "בדיקת עדכון נכשלה"
             } finally {
                 updateBusy = false
@@ -188,12 +295,13 @@ class MainActivity : ComponentActivity() {
                 }
                 updateMessage = "פותח התקנה…"
                 val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", apk)
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, "application/vnd.android.package-archive")
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                startActivity(intent)
+                startActivity(
+                    Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(uri, "application/vnd.android.package-archive")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    },
+                )
                 pendingUpdate = null
                 updateMessage = "אשר התקנה במסך הבא"
             } catch (e: Exception) {
@@ -232,7 +340,6 @@ class MainActivity : ComponentActivity() {
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                // In RTL, last child sits on the visual left — update button top-left.
                 Row(
                     Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -249,10 +356,7 @@ class MainActivity : ComponentActivity() {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    IconButton(
-                        onClick = { checkForUpdate() },
-                        enabled = !updateBusy,
-                    ) {
+                    IconButton(onClick = { checkForUpdate() }, enabled = !updateBusy) {
                         if (updateBusy) {
                             CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
                         } else {
@@ -308,6 +412,22 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                 ) {
                     Text("רשום הוצאה")
+                }
+
+                OutlinedButton(
+                    onClick = { syncDrive(showErrors = true) },
+                    enabled = !driveBusy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (driveBusy) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        Text("סנכרן ל-Google Drive")
+                    }
+                }
+                Text(driveStatus, style = MaterialTheme.typography.bodySmall)
+                driveFolderUrl?.let { url ->
+                    TextButton(onClick = { openUrl(url) }) { Text("פתח תיקייה ב-Drive") }
                 }
 
                 HorizontalDivider()
@@ -410,6 +530,10 @@ class MainActivity : ComponentActivity() {
                 TextButton(onClick = onDelete) { Text("מחק") }
             }
         }
+    }
+
+    companion object {
+        private const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
     }
 }
 
