@@ -72,7 +72,6 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
@@ -94,30 +93,56 @@ class MainActivity : ComponentActivity() {
     private var driveStatus by mutableStateOf("Drive לא מחובר")
     private var driveBusy by mutableStateOf(false)
     private var driveFolderUrl by mutableStateOf<String?>(null)
-    private var authDeferred: CompletableDeferred<String?>? = null
+    /** Survives account-picker Activity recreation — do not await a Deferred across that UI. */
+    private var resumeDriveSyncAfterAuth = false
     private var installReceiver: BroadcastReceiver? = null
 
     private val authLauncher =
         registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-            val token = result.data?.let { data ->
+            if (!resumeDriveSyncAfterAuth) return@registerForActivityResult
+            resumeDriveSyncAfterAuth = false
+
+            if (result.resultCode != RESULT_OK || result.data == null) {
+                driveBusy = false
+                driveStatus = "בחירת חשבון בוטלה"
+                return@registerForActivityResult
+            }
+
+            lifecycleScope.launch {
                 try {
-                    Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(data).accessToken
-                } catch (_: ApiException) {
-                    null
+                    val authResult = Identity.getAuthorizationClient(this@MainActivity)
+                        .getAuthorizationResultFromIntent(result.data!!)
+                    var token = authResult.accessToken
+                    // Some devices return an empty token after consent — request again (usually no UI).
+                    if (token.isNullOrBlank()) {
+                        token = requestAccessToken(interactive = false)
+                    }
+                    if (token.isNullOrBlank()) {
+                        driveBusy = false
+                        driveStatus = "לא התקבל אסימון גישה מ-Google. בדוק רישום Android Client ב-Google Cloud."
+                        return@launch
+                    }
+                    pushPullWithToken(token)
+                } catch (e: Exception) {
+                    driveBusy = false
+                    driveStatus = describeDriveError(e)
                 }
             }
-            authDeferred?.complete(token)
-            authDeferred = null
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        resumeDriveSyncAfterAuth = savedInstanceState?.getBoolean(STATE_RESUME_DRIVE) ?: false
+        if (resumeDriveSyncAfterAuth) {
+            driveBusy = true
+            driveStatus = "משלים התחברות ל-Drive…"
+        }
         store = ExpenseStore(this)
         driveSync = DriveSync(this, store)
         versionName = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
         driveFolderUrl = driveSync.folderUrl
-        if (driveFolderUrl != null) driveStatus = "מחובר ל-Drive"
+        if (driveFolderUrl != null && !resumeDriveSyncAfterAuth) driveStatus = "מחובר ל-Drive"
         refresh()
 
         setContent {
@@ -146,6 +171,11 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             trySilentDriveSync()
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_RESUME_DRIVE, resumeDriveSyncAfterAuth)
     }
 
     override fun onDestroy() {
@@ -200,61 +230,94 @@ class MainActivity : ComponentActivity() {
         if (showErrors) driveStatus = "מסנכרן ל-Drive…"
         lifecycleScope.launch {
             try {
-                val token = accessToken(interactive = showErrors)
-                if (token == null) {
-                    if (showErrors) driveStatus = "צריך לאשר גישה ל-Drive"
-                    return@launch
-                }
-                withContext(Dispatchers.IO) { driveSync.sync(token) }
-                refresh()
-                driveStatus = "סונכרן ל-Drive ✓"
+                beginAuthorizeAndSync(interactive = showErrors)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (showErrors) driveStatus = describeDriveError(e)
-            } finally {
                 driveBusy = false
+                if (showErrors) driveStatus = describeDriveError(e)
             }
         }
     }
 
     private suspend fun trySilentDriveSync() {
         try {
-            val token = accessToken(interactive = false) ?: return
-            driveBusy = true
+            beginAuthorizeAndSync(interactive = false)
+        } catch (_: Exception) {
+            driveBusy = false
+        }
+    }
+
+    /**
+     * Starts Drive auth. If Google shows an account UI, we launch it and continue from
+     * [authLauncher] — never await across that boundary (Activity may be recreated).
+     */
+    private suspend fun beginAuthorizeAndSync(interactive: Boolean) {
+        val result = authorizeRequest()
+        val pending = result.pendingIntent
+        if (result.hasResolution() && pending != null) {
+            if (!interactive) {
+                driveBusy = false
+                return
+            }
+            driveStatus = "בוחר חשבון Google…"
+            resumeDriveSyncAfterAuth = true
+            authLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
+            // Continuation happens in authLauncher — keep driveBusy true until then.
+            return
+        }
+        val token = result.accessToken
+        if (token.isNullOrBlank()) {
+            driveBusy = false
+            if (interactive) {
+                driveStatus = "לא התקבל אסימון גישה. בדוק רישום ב-Google Cloud (package + SHA-1)."
+            }
+            return
+        }
+        pushPullWithToken(token)
+    }
+
+    private suspend fun authorizeRequest() =
+        Identity.getAuthorizationClient(this)
+            .authorize(
+                AuthorizationRequest.builder()
+                    .setRequestedScopes(listOf(Scope(DRIVE_FILE_SCOPE)))
+                    .build(),
+            )
+            .await()
+
+    private suspend fun requestAccessToken(interactive: Boolean): String? {
+        val result = authorizeRequest()
+        if (result.hasResolution() && result.pendingIntent != null) {
+            if (!interactive) return null
+            // Should be rare on second call; fall through as failure rather than nested UI.
+            return null
+        }
+        return result.accessToken
+    }
+
+    private suspend fun pushPullWithToken(token: String) {
+        try {
+            driveStatus = "מעלה ל-Drive…"
             withContext(Dispatchers.IO) { driveSync.sync(token) }
             refresh()
             driveStatus = "סונכרן ל-Drive ✓"
-        } catch (_: Exception) {
-            // stay quiet on startup
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            driveStatus = describeDriveError(e)
         } finally {
             driveBusy = false
         }
     }
 
-    private suspend fun accessToken(interactive: Boolean): String? {
-        val request = AuthorizationRequest.builder()
-            .setRequestedScopes(listOf(Scope(DRIVE_FILE_SCOPE)))
-            .build()
-        val result = Identity.getAuthorizationClient(this).authorize(request).await()
-        val pending = result.pendingIntent
-        if (result.hasResolution() && pending != null) {
-            if (!interactive) return null
-            val deferred = CompletableDeferred<String?>()
-            authDeferred = deferred
-            authLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
-            return deferred.await()
-        }
-        return result.accessToken
-    }
-
     private fun describeDriveError(e: Exception): String = when {
         e is ApiException && e.statusCode == CommonStatusCodes.DEVELOPER_ERROR ->
-            "האפליקציה לא רשומה ב-Google Cloud (שם חבילה / SHA-1)"
+            "לא רשום ב-Google Cloud: package com.yotam.receipts + SHA-1 מה-README"
         e is ApiException && e.statusCode == CommonStatusCodes.NETWORK_ERROR -> "אין חיבור לרשת"
-        e is DriveException -> "שגיאת Drive (${e.code})"
-        e is java.io.IOException -> "שגיאת רשת"
-        else -> e.message?.take(80) ?: "סנכרון נכשל"
+        e is DriveException -> "שגיאת Drive (${e.code}): ${e.message?.take(60)}"
+        e is java.io.IOException -> "שגיאת רשת: ${e.message?.take(60)}"
+        else -> e.message?.take(100) ?: "סנכרון נכשל"
     }
 
     private fun openUrl(url: String) {
@@ -574,6 +637,7 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
+        private const val STATE_RESUME_DRIVE = "resume_drive_sync"
     }
 }
 
