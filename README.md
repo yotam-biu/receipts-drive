@@ -12,14 +12,20 @@
 
 ## הגדרה חד-פעמית ב-Google Cloud (חובה לסנכרון Drive)
 
-1. [console.cloud.google.com](https://console.cloud.google.com) → פרויקט חדש.
-2. **APIs & Services → Library** → **Google Drive API** → Enable.
-3. **Google Auth Platform / OAuth consent screen**: External. מומלץ Publish app.
+בלי השלבים האלה הסנכרון **לא יעבוד** (בחירת חשבון ואז כלום / שגיאה 10).
+
+1. [console.cloud.google.com](https://console.cloud.google.com) → פרויקט חדש (או קיים).
+2. **APIs & Services → Library** → **Google Drive API** → **Enable**.
+3. **Google Auth Platform / OAuth consent screen**:
+   - User type: **External**
+   - למלא שם אפליקציה + מייל
+   - מומלץ **Publish app**. אם נשארים ב-Testing — להוסיף את המייל שלך כ-Test user.
 4. **Clients → Create client → Android**:
    - Package name: `com.yotam.receipts`
    - SHA-1: `95:73:1F:F1:CE:70:A5:F1:8B:03:E8:0C:10:2F:41:45:18:C7:FB:D3`
+     (אם האפליקציה מציגה SHA-1 אחר אחרי כשל — להשתמש בזה שמוצג על המסך)
 
-בלי זה, לחיצה על «סנכרן ל-Google Drive» תיכשל עם הודעת רישום.
+אחרי השמירה לחכות דקה-שתיים, ואז באפליקציה: **סנכרן ל-Google Drive**.
 
 ## עדכונים בטלפון
 

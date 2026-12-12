@@ -8,7 +8,6 @@ import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -60,11 +59,8 @@ import androidx.compose.ui.unit.sp
 import android.content.BroadcastReceiver
 import android.content.pm.PackageInstaller
 import androidx.lifecycle.lifecycleScope
-import com.google.android.gms.auth.api.identity.AuthorizationRequest
-import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.CommonStatusCodes
-import com.google.android.gms.common.api.Scope
 import java.io.File
 import java.text.NumberFormat
 import java.time.Instant
@@ -74,13 +70,13 @@ import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var store: ExpenseStore
     private lateinit var driveSync: DriveSync
+    private lateinit var driveAuth: DriveAuth
     private var expenses by mutableStateOf<List<Expense>>(emptyList())
     private var remainingAgorot by mutableStateOf(ExpenseStore.DAILY_CREDIT_AGOROT)
     private var openingAgorot by mutableStateOf(ExpenseStore.DAILY_CREDIT_AGOROT)
@@ -93,56 +89,56 @@ class MainActivity : ComponentActivity() {
     private var driveStatus by mutableStateOf("Drive לא מחובר")
     private var driveBusy by mutableStateOf(false)
     private var driveFolderUrl by mutableStateOf<String?>(null)
-    /** Survives account-picker Activity recreation — do not await a Deferred across that UI. */
-    private var resumeDriveSyncAfterAuth = false
+    private var driveSetupHint by mutableStateOf<String?>(null)
     private var installReceiver: BroadcastReceiver? = null
 
-    private val authLauncher =
-        registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
-            if (!resumeDriveSyncAfterAuth) return@registerForActivityResult
-            resumeDriveSyncAfterAuth = false
-
-            if (result.resultCode != RESULT_OK || result.data == null) {
+    private val signInLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode != RESULT_OK) {
                 driveBusy = false
-                driveStatus = "בחירת חשבון בוטלה"
+                driveStatus = "בחירת חשבון בוטלה או נכשלה"
+                driveSetupHint = cloudSetupHint()
                 return@registerForActivityResult
             }
-
             lifecycleScope.launch {
                 try {
-                    val authResult = Identity.getAuthorizationClient(this@MainActivity)
-                        .getAuthorizationResultFromIntent(result.data!!)
-                    var token = authResult.accessToken
-                    // Some devices return an empty token after consent — request again (usually no UI).
-                    if (token.isNullOrBlank()) {
-                        token = requestAccessToken(interactive = false)
-                    }
-                    if (token.isNullOrBlank()) {
-                        driveBusy = false
-                        driveStatus = "לא התקבל אסימון גישה מ-Google. בדוק רישום Android Client ב-Google Cloud."
-                        return@launch
-                    }
-                    pushPullWithToken(token)
+                    val account = driveAuth.accountFromSignInIntent(result.data)
+                    continueWithAccount(account)
                 } catch (e: Exception) {
                     driveBusy = false
                     driveStatus = describeDriveError(e)
+                    driveSetupHint = cloudSetupHint()
                 }
+            }
+        }
+
+    private val consentLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode != RESULT_OK) {
+                driveBusy = false
+                driveStatus = "לא אושרה גישה ל-Drive"
+                return@registerForActivityResult
+            }
+            lifecycleScope.launch {
+                val account = driveAuth.lastAccount()
+                if (account == null) {
+                    driveBusy = false
+                    driveStatus = "אין חשבון מחובר — נסה שוב"
+                    return@launch
+                }
+                continueWithAccount(account)
             }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        resumeDriveSyncAfterAuth = savedInstanceState?.getBoolean(STATE_RESUME_DRIVE) ?: false
-        if (resumeDriveSyncAfterAuth) {
-            driveBusy = true
-            driveStatus = "משלים התחברות ל-Drive…"
-        }
         store = ExpenseStore(this)
         driveSync = DriveSync(this, store)
+        driveAuth = DriveAuth(this)
         versionName = packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
         driveFolderUrl = driveSync.folderUrl
-        if (driveFolderUrl != null && !resumeDriveSyncAfterAuth) driveStatus = "מחובר ל-Drive"
+        if (driveFolderUrl != null) driveStatus = "מחובר ל-Drive"
         refresh()
 
         setContent {
@@ -171,11 +167,6 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             trySilentDriveSync()
         }
-    }
-
-    override fun onSaveInstanceState(outState: Bundle) {
-        super.onSaveInstanceState(outState)
-        outState.putBoolean(STATE_RESUME_DRIVE, resumeDriveSyncAfterAuth)
     }
 
     override fun onDestroy() {
@@ -227,73 +218,66 @@ class MainActivity : ComponentActivity() {
     private fun syncDrive(showErrors: Boolean) {
         if (driveBusy) return
         driveBusy = true
+        driveSetupHint = null
         if (showErrors) driveStatus = "מסנכרן ל-Drive…"
         lifecycleScope.launch {
             try {
-                beginAuthorizeAndSync(interactive = showErrors)
+                beginDriveSync(interactive = showErrors)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 driveBusy = false
-                if (showErrors) driveStatus = describeDriveError(e)
+                if (showErrors) {
+                    driveStatus = describeDriveError(e)
+                    driveSetupHint = cloudSetupHint()
+                }
             }
         }
     }
 
     private suspend fun trySilentDriveSync() {
         try {
-            beginAuthorizeAndSync(interactive = false)
+            beginDriveSync(interactive = false)
         } catch (_: Exception) {
             driveBusy = false
         }
     }
 
-    /**
-     * Starts Drive auth. If Google shows an account UI, we launch it and continue from
-     * [authLauncher] — never await across that boundary (Activity may be recreated).
-     */
-    private suspend fun beginAuthorizeAndSync(interactive: Boolean) {
-        val result = authorizeRequest()
-        val pending = result.pendingIntent
-        if (result.hasResolution() && pending != null) {
-            if (!interactive) {
-                driveBusy = false
-                return
-            }
-            driveStatus = "בוחר חשבון Google…"
-            resumeDriveSyncAfterAuth = true
-            authLauncher.launch(IntentSenderRequest.Builder(pending.intentSender).build())
-            // Continuation happens in authLauncher — keep driveBusy true until then.
+    private suspend fun beginDriveSync(interactive: Boolean) {
+        val existing = driveAuth.lastAccount()
+        if (existing != null) {
+            continueWithAccount(existing)
             return
         }
-        val token = result.accessToken
-        if (token.isNullOrBlank()) {
+        if (!interactive) {
             driveBusy = false
-            if (interactive) {
-                driveStatus = "לא התקבל אסימון גישה. בדוק רישום ב-Google Cloud (package + SHA-1)."
-            }
             return
         }
-        pushPullWithToken(token)
+        driveStatus = "בוחר חשבון Google…"
+        signInLauncher.launch(driveAuth.signInIntent())
+        // Continuation in signInLauncher / consentLauncher.
     }
 
-    private suspend fun authorizeRequest() =
-        Identity.getAuthorizationClient(this)
-            .authorize(
-                AuthorizationRequest.builder()
-                    .setRequestedScopes(listOf(Scope(DRIVE_FILE_SCOPE)))
-                    .build(),
-            )
-            .await()
-
-    private suspend fun requestAccessToken(interactive: Boolean): String? {
-        val result = authorizeRequest()
-        if (result.hasResolution() && result.pendingIntent != null) {
-            if (!interactive) return null
-            // Should be rare on second call; fall through as failure rather than nested UI.
-            return null
+    private suspend fun continueWithAccount(account: com.google.android.gms.auth.api.signin.GoogleSignInAccount) {
+        when (val tokenResult = driveAuth.accessTokenFor(account)) {
+            is DriveAuth.TokenResult.Success -> pushPullWithToken(tokenResult.token)
+            is DriveAuth.TokenResult.NeedsUserConsent -> {
+                val intent = tokenResult.intent
+                if (intent == null) {
+                    driveBusy = false
+                    driveStatus = "צריך אישור Drive אבל לא התקבל מסך אישור"
+                    driveSetupHint = cloudSetupHint()
+                } else {
+                    driveStatus = "מאשר גישה ל-Drive…"
+                    consentLauncher.launch(intent)
+                }
+            }
+            is DriveAuth.TokenResult.Failed -> {
+                driveBusy = false
+                driveStatus = tokenResult.message
+                driveSetupHint = cloudSetupHint()
+            }
         }
-        return result.accessToken
     }
 
     private suspend fun pushPullWithToken(token: String) {
@@ -302,19 +286,30 @@ class MainActivity : ComponentActivity() {
             withContext(Dispatchers.IO) { driveSync.sync(token) }
             refresh()
             driveStatus = "סונכרן ל-Drive ✓"
+            driveSetupHint = null
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             driveStatus = describeDriveError(e)
+            driveSetupHint = cloudSetupHint()
         } finally {
             driveBusy = false
         }
     }
 
+    private fun cloudSetupHint(): String {
+        val sha1 = AppSigning.sha1(this)
+        return "ב-Google Cloud צריך Android OAuth client עם\n" +
+            "package: $packageName\n" +
+            "SHA-1: $sha1\n" +
+            "+ להפעיל Google Drive API"
+    }
+
     private fun describeDriveError(e: Exception): String = when {
         e is ApiException && e.statusCode == CommonStatusCodes.DEVELOPER_ERROR ->
-            "לא רשום ב-Google Cloud: package com.yotam.receipts + SHA-1 מה-README"
+            "שגיאת רישום (10): Android Client ב-Google Cloud לא תואם לחתימה"
         e is ApiException && e.statusCode == CommonStatusCodes.NETWORK_ERROR -> "אין חיבור לרשת"
+        e is ApiException -> "שגיאת Google (${e.statusCode}): ${e.message?.take(80)}"
         e is DriveException -> "שגיאת Drive (${e.code}): ${e.message?.take(60)}"
         e is java.io.IOException -> "שגיאת רשת: ${e.message?.take(60)}"
         else -> e.message?.take(100) ?: "סנכרון נכשל"
@@ -529,6 +524,13 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 Text(driveStatus, style = MaterialTheme.typography.bodySmall)
+                driveSetupHint?.let { hint ->
+                    Text(
+                        hint,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
                 driveFolderUrl?.let { url ->
                     TextButton(onClick = { openUrl(url) }) { Text("פתח תיקייה ב-Drive") }
                 }
@@ -635,10 +637,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    companion object {
-        private const val DRIVE_FILE_SCOPE = "https://www.googleapis.com/auth/drive.file"
-        private const val STATE_RESUME_DRIVE = "resume_drive_sync"
-    }
 }
 
 private val moneyFormat = NumberFormat.getCurrencyInstance(Locale("he", "IL")).apply {
