@@ -2,10 +2,14 @@ package com.yotam.receipts
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -73,6 +77,7 @@ class MainActivity : ComponentActivity() {
     private var updateMessage by mutableStateOf<String?>(null)
     private var updateBusy by mutableStateOf(false)
     private var pendingUpdate by mutableStateOf<UpdateInfo?>(null)
+    private var waitingInstallPermission = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -93,6 +98,10 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         if (::store.isInitialized) refresh()
+        if (waitingInstallPermission && canInstallPackages()) {
+            waitingInstallPermission = false
+            pendingUpdate?.let { installUpdate(it) }
+        }
     }
 
     private fun refresh() {
@@ -121,7 +130,7 @@ class MainActivity : ComponentActivity() {
     private fun checkForUpdate() {
         if (updateBusy) return
         updateBusy = true
-        updateMessage = null
+        updateMessage = "בודק ב-GitHub…"
         pendingUpdate = null
         lifecycleScope.launch {
             try {
@@ -141,8 +150,58 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun openUrl(url: String) {
-        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    private fun canInstallPackages(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()
+
+    private fun requestInstallPermission() {
+        waitingInstallPermission = true
+        updateMessage = "אפשר התקנה מאפליקציה זו ואז לחץ שוב על עדכון"
+        startActivity(
+            Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName"),
+            ),
+        )
+    }
+
+    private fun installUpdate(info: UpdateInfo) {
+        val apkUrl = info.apkUrl
+        if (apkUrl.isNullOrBlank()) {
+            updateMessage = "לא נמצא קובץ APK ב-Release"
+            return
+        }
+        if (!canInstallPackages()) {
+            pendingUpdate = info
+            requestInstallPermission()
+            return
+        }
+        if (updateBusy) return
+        updateBusy = true
+        updateMessage = "מוריד מ-GitHub…"
+        lifecycleScope.launch {
+            try {
+                val apk = withContext(Dispatchers.IO) {
+                    val dir = File(cacheDir, "updates").apply { mkdirs() }
+                    val file = File(dir, "update.apk")
+                    UpdateChecker().downloadApk(apkUrl, file)
+                    file
+                }
+                updateMessage = "פותח התקנה…"
+                val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", apk)
+                val intent = Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(uri, "application/vnd.android.package-archive")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(intent)
+                pendingUpdate = null
+                updateMessage = "אשר התקנה במסך הבא"
+            } catch (e: Exception) {
+                updateMessage = "העדכון נכשל: ${e.message?.take(80)}"
+            } finally {
+                updateBusy = false
+            }
+        }
     }
 
     private fun isNewer(remote: String, local: String): Boolean {
@@ -275,21 +334,22 @@ class MainActivity : ComponentActivity() {
 
         pendingUpdate?.let { info ->
             AlertDialog(
-                onDismissRequest = { pendingUpdate = null },
+                onDismissRequest = { if (!updateBusy) pendingUpdate = null },
                 title = { Text("יש עדכון") },
                 text = {
-                    Text("גרסה ${info.versionName} זמינה. להוריד ולהתקין מעל הגרסה הנוכחית?")
+                    Text("גרסה ${info.versionName} זמינה ב-GitHub. להתקין עכשיו מהאפליקציה (בלי הורדה ידנית)?")
                 },
                 confirmButton = {
                     TextButton(
-                        onClick = {
-                            openUrl(info.apkUrl ?: info.releaseUrl)
-                            pendingUpdate = null
-                        },
-                    ) { Text("הורד") }
+                        onClick = { installUpdate(info) },
+                        enabled = !updateBusy,
+                    ) { Text(if (updateBusy) "מוריד…" else "התקן") }
                 },
                 dismissButton = {
-                    TextButton(onClick = { pendingUpdate = null }) { Text("אחר כך") }
+                    TextButton(
+                        onClick = { pendingUpdate = null },
+                        enabled = !updateBusy,
+                    ) { Text("אחר כך") }
                 },
             )
         }
