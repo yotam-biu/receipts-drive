@@ -94,19 +94,18 @@ class MainActivity : ComponentActivity() {
 
     private val signInLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            if (result.resultCode != RESULT_OK) {
-                driveBusy = false
-                driveStatus = "בחירת חשבון בוטלה או נכשלה"
-                driveSetupHint = cloudSetupHint()
-                return@registerForActivityResult
-            }
             lifecycleScope.launch {
                 try {
+                    // Even on RESULT_CANCELED, Google often embeds ApiException (e.g. status 10 = bad OAuth client).
                     val account = driveAuth.accountFromSignInIntent(result.data)
                     continueWithAccount(account)
                 } catch (e: Exception) {
                     driveBusy = false
-                    driveStatus = describeDriveError(e)
+                    driveStatus = if (result.resultCode != RESULT_OK && e !is ApiException) {
+                        "בחירת חשבון בוטלה"
+                    } else {
+                        describeDriveError(e)
+                    }
                     driveSetupHint = cloudSetupHint()
                 }
             }
