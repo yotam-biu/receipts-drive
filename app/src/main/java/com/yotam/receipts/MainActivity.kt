@@ -57,7 +57,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.FileProvider
+import android.content.BroadcastReceiver
+import android.content.pm.PackageInstaller
 import androidx.lifecycle.lifecycleScope
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
@@ -94,6 +95,7 @@ class MainActivity : ComponentActivity() {
     private var driveBusy by mutableStateOf(false)
     private var driveFolderUrl by mutableStateOf<String?>(null)
     private var authDeferred: CompletableDeferred<String?>? = null
+    private var installReceiver: BroadcastReceiver? = null
 
     private val authLauncher =
         registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { result ->
@@ -126,10 +128,35 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        installReceiver = ApkInstaller.registerStatusReceiver(this) { status, message ->
+            when (status) {
+                PackageInstaller.STATUS_PENDING_USER_ACTION ->
+                    updateMessage = message ?: "אשר את ההתקנה במסך שנפתח"
+                PackageInstaller.STATUS_SUCCESS ->
+                    updateMessage = "עודכן בהצלחה — אפשר לפתוח מחדש"
+                else ->
+                    if (status != PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                        updateMessage = message
+                    }
+            }
+            updateBusy = false
+        }
+
         // Quiet pull/push if already authorized (no UI prompt if token cached)
         lifecycleScope.launch {
             trySilentDriveSync()
         }
+    }
+
+    override fun onDestroy() {
+        installReceiver?.let {
+            try {
+                unregisterReceiver(it)
+            } catch (_: Exception) {
+            }
+        }
+        installReceiver = null
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -284,30 +311,43 @@ class MainActivity : ComponentActivity() {
         }
         if (updateBusy) return
         updateBusy = true
+        pendingUpdate = null
         updateMessage = "מוריד מ-GitHub…"
         lifecycleScope.launch {
             try {
                 val apk = withContext(Dispatchers.IO) {
                     val dir = File(cacheDir, "updates").apply { mkdirs() }
                     val file = File(dir, "update.apk")
-                    UpdateChecker().downloadApk(apkUrl, file)
+                    UpdateChecker().downloadApk(apkUrl, file) { downloaded, total ->
+                        val text = if (total > 0) {
+                            val pct = (downloaded * 100 / total).toInt().coerceIn(0, 100)
+                            "מוריד… $pct%"
+                        } else {
+                            "מוריד… ${downloaded / (1024 * 1024)} MB"
+                        }
+                        // Progress from IO thread — post to main via state on Main
+                        runOnUiThread { updateMessage = text }
+                    }
                     file
                 }
-                updateMessage = "פותח התקנה…"
-                val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.fileprovider", apk)
-                startActivity(
-                    Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(uri, "application/vnd.android.package-archive")
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    },
-                )
-                pendingUpdate = null
-                updateMessage = "אשר התקנה במסך הבא"
+                updateMessage = "מתקין…"
+                withContext(Dispatchers.IO) {
+                    ApkInstaller.install(this@MainActivity, apk)
+                }
+                updateMessage = "אשר את ההתקנה במסך שנפתח"
+                // updateBusy cleared when PackageInstaller reports status (or after short delay fallback)
+                launch {
+                    kotlinx.coroutines.delay(60_000)
+                    if (updateBusy) updateBusy = false
+                }
             } catch (e: Exception) {
-                updateMessage = "העדכון נכשל: ${e.message?.take(80)}"
-            } finally {
+                updateMessage = "העדכון נכשל: ${e.message?.take(100)}"
                 updateBusy = false
+                // Last resort: open the release page in the browser
+                try {
+                    openUrl(info.releaseUrl)
+                } catch (_: Exception) {
+                }
             }
         }
     }
