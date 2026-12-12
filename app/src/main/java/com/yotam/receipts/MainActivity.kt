@@ -6,10 +6,10 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,8 +26,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -35,7 +35,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -52,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -67,6 +67,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var store: ExpenseStore
     private var expenses by mutableStateOf<List<Expense>>(emptyList())
     private var remainingAgorot by mutableStateOf(ExpenseStore.DAILY_CREDIT_AGOROT)
+    private var openingAgorot by mutableStateOf(ExpenseStore.DAILY_CREDIT_AGOROT)
+    private var carriedAgorot by mutableStateOf(0)
     private var versionName by mutableStateOf("")
     private var updateMessage by mutableStateOf<String?>(null)
     private var updateBusy by mutableStateOf(false)
@@ -88,9 +90,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::store.isInitialized) refresh()
+    }
+
     private fun refresh() {
+        store.ensureSettled()
         expenses = store.today()
         remainingAgorot = store.remainingTodayAgorot()
+        openingAgorot = store.openingTodayAgorot()
+        carriedAgorot = store.carriedOverAgorot()
     }
 
     private fun addExpense(amountText: String, note: String): String? {
@@ -119,12 +129,12 @@ class MainActivity : ComponentActivity() {
                 val current = versionName
                 if (isNewer(info.versionName, current)) {
                     pendingUpdate = info
-                    updateMessage = "יש גרסה חדשה: ${info.versionName} (כרגע $current)"
+                    updateMessage = "יש גרסה חדשה: ${info.versionName}"
                 } else {
-                    updateMessage = "האפליקציה מעודכנת ($current)"
+                    updateMessage = "מעודכן ($current)"
                 }
             } catch (e: Exception) {
-                updateMessage = "לא הצלחתי לבדוק עדכון: ${e.message}"
+                updateMessage = "בדיקת עדכון נכשלה"
             } finally {
                 updateBusy = false
             }
@@ -135,7 +145,6 @@ class MainActivity : ComponentActivity() {
         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
     }
 
-    /** Compare dotted version strings like 1.0.2 vs 1.0.10 */
     private fun isNewer(remote: String, local: String): Boolean {
         fun parts(v: String) = v.trim().removePrefix("v").split('.').map { it.toIntOrNull() ?: 0 }
         val a = parts(remote)
@@ -164,18 +173,46 @@ class MainActivity : ComponentActivity() {
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                // In RTL, last child sits on the visual left — update button top-left.
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "קרדיט יומי",
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            "גרסה $versionName",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(
+                        onClick = { checkForUpdate() },
+                        enabled = !updateBusy,
+                    ) {
+                        if (updateBusy) {
+                            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text("↻", fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                updateMessage?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall)
+                }
+
                 Text(
-                    "קרדיט יומי",
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    "כל יום מתחילים עם ${ExpenseStore.DAILY_CREDIT_SHEKELS} ₪ להוצאות. רשום הוצאה עם הערה — הסכום יורד מהקרדיט.",
+                    "כל יום מתווספים ${ExpenseStore.DAILY_CREDIT_SHEKELS} ₪. מה שלא נוצל עובר ליום הבא.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
-                RemainingCard(remainingAgorot)
+                RemainingCard(remainingAgorot, openingAgorot, carriedAgorot)
 
                 OutlinedTextField(
                     value = amount,
@@ -233,22 +270,6 @@ class MainActivity : ComponentActivity() {
                         ExpenseRow(expense, onDelete = { deleteExpense(expense.id) })
                     }
                 }
-
-                OutlinedButton(
-                    onClick = { checkForUpdate() },
-                    enabled = !updateBusy,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    if (updateBusy) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.size(8.dp))
-                    }
-                    Text(if (updateBusy) "בודק עדכון…" else "בדוק עדכון")
-                }
-                updateMessage?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall)
-                }
-                Text("גרסה $versionName", style = MaterialTheme.typography.labelSmall)
             }
         }
 
@@ -275,7 +296,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun RemainingCard(remaining: Int) {
+    private fun RemainingCard(remaining: Int, opening: Int, carried: Int) {
         val over = remaining < 0
         val container = if (over) Color(0xFFFFE8E6) else Color(0xFFE7F6EC)
         val on = if (over) Color(0xFFB3261E) else Color(0xFF0F6B3A)
@@ -296,10 +317,18 @@ class MainActivity : ComponentActivity() {
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    "מתוך ${ExpenseStore.DAILY_CREDIT_SHEKELS} ₪",
-                    color = on.copy(alpha = 0.8f),
+                    "מתוך ${formatMoney(opening)}",
+                    color = on.copy(alpha = 0.85f),
                     style = MaterialTheme.typography.bodySmall,
                 )
+                if (carried != 0) {
+                    val carryLabel = if (carried > 0) {
+                        "כולל יתרה שעברה: ${formatMoney(carried)}"
+                    } else {
+                        "אחרי חריגה קודמת: ${formatMoney(carried)}"
+                    }
+                    Text(carryLabel, color = on.copy(alpha = 0.85f), style = MaterialTheme.typography.bodySmall)
+                }
             }
         }
     }
