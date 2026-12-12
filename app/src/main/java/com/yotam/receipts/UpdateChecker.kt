@@ -20,7 +20,7 @@ class UpdateChecker {
             conn.connectTimeout = 15_000
             conn.readTimeout = 15_000
             conn.setRequestProperty("Accept", "application/vnd.github+json")
-            conn.setRequestProperty("User-Agent", "com.yotam.receipts")
+            conn.setRequestProperty("User-Agent", USER_AGENT)
             val code = conn.responseCode
             val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
                 ?.bufferedReader()?.use { it.readText() }.orEmpty()
@@ -48,32 +48,65 @@ class UpdateChecker {
         }
     }
 
-    /** Download release APK into [dest]. Follows redirects (GitHub asset URLs). */
-    fun downloadApk(url: String, dest: File) {
+    /**
+     * Download release APK into [dest].
+     * [onProgress] reports downloadedBytes to totalBytes (total may be -1 if unknown).
+     */
+    fun downloadApk(url: String, dest: File, onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> }) {
         dest.parentFile?.mkdirs()
+        val temp = File(dest.parentFile, "${dest.name}.part")
+        if (temp.exists()) temp.delete()
         if (dest.exists()) dest.delete()
+
         var current = url
-        repeat(8) {
-            val conn = URL(current).openConnection() as HttpURLConnection
-            conn.instanceFollowRedirects = false
-            conn.connectTimeout = 20_000
-            conn.readTimeout = 120_000
-            conn.setRequestProperty("User-Agent", "com.yotam.receipts")
-            conn.setRequestProperty("Accept", "application/octet-stream")
-            val code = conn.responseCode
-            if (code in 300..399) {
-                val next = conn.getHeaderField("Location") ?: error("הפניה בלי יעד")
+        repeat(10) { hop ->
+            val conn = (URL(current).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 20_000
+                readTimeout = 180_000
+                setRequestProperty("User-Agent", USER_AGENT)
+                // Only ask GitHub for octet-stream; CDN links dislike that Accept header.
+                if (hop == 0 || current.contains("github.com")) {
+                    setRequestProperty("Accept", "application/octet-stream")
+                }
+            }
+            val code = try {
+                conn.responseCode
+            } catch (e: Exception) {
                 conn.disconnect()
-                current = if (next.startsWith("http")) next else URL(URL(current), next).toString()
+                throw e
+            }
+            if (code in 300..399) {
+                val next = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (next.isNullOrBlank()) error("הפניה בלי יעד")
+                current = resolveRedirect(current, next)
                 return@repeat
             }
             try {
                 if (code !in 200..299) {
                     val err = conn.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
-                    error("הורדה נכשלה ($code) ${err.take(120)}")
+                    error("הורדה נכשלה ($code) ${err.take(100)}")
                 }
-                conn.inputStream.use { input ->
-                    dest.outputStream().use { output -> input.copyTo(output) }
+                val total = conn.contentLengthLong
+                var downloaded = 0L
+                conn.inputStream.buffered().use { input ->
+                    temp.outputStream().buffered().use { output ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            output.write(buf, 0, n)
+                            downloaded += n
+                            onProgress(downloaded, total)
+                        }
+                        output.flush()
+                    }
+                }
+                if (downloaded < 100_000) error("קובץ העדכון קטן מדי ($downloaded בתים) — ההורדה כנראה נכשלה")
+                if (!temp.renameTo(dest)) {
+                    temp.copyTo(dest, overwrite = true)
+                    temp.delete()
                 }
                 return
             } finally {
@@ -83,7 +116,12 @@ class UpdateChecker {
         error("יותר מדי הפניות בהורדה")
     }
 
+    private fun resolveRedirect(current: String, location: String): String =
+        if (location.startsWith("http://") || location.startsWith("https://")) location
+        else URL(URL(current), location).toString()
+
     companion object {
         private const val API = "https://api.github.com/repos/yotam-biu/receipts-drive/releases/latest"
+        private const val USER_AGENT = "ReceiptsDailyCredit/1.0 (Android)"
     }
 }
