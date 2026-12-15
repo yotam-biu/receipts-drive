@@ -66,6 +66,8 @@ import com.google.android.gms.common.api.CommonStatusCodes
 import java.io.File
 import java.text.NumberFormat
 import java.time.Instant
+import java.time.LocalDate
+import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -79,6 +81,10 @@ class MainActivity : ComponentActivity() {
     private lateinit var store: ExpenseStore
     private lateinit var driveSync: DriveSync
     private lateinit var driveAuth: DriveAuth
+    private var selectedDay by mutableStateOf(LocalDate.now())
+    private var calendarMonth by mutableStateOf(YearMonth.now())
+    private var showCalendar by mutableStateOf(false)
+    private var monthTotals by mutableStateOf<Map<LocalDate, ExpenseStore.DayTotal>>(emptyMap())
     private var expenses by mutableStateOf<List<Expense>>(emptyList())
     private var remainingAgorot by mutableStateOf(ExpenseStore.DAILY_CREDIT_AGOROT)
     private var openingAgorot by mutableStateOf(ExpenseStore.DAILY_CREDIT_AGOROT)
@@ -192,11 +198,18 @@ class MainActivity : ComponentActivity() {
 
     private fun refresh() {
         store.ensureSettled()
-        expenses = store.today()
+        expenses = store.forDay(selectedDay)
+        monthTotals = store.totalsForMonth(calendarMonth)
         remainingAgorot = store.remainingTodayAgorot()
         openingAgorot = store.openingTodayAgorot()
         carriedAgorot = store.carriedOverAgorot()
         driveFolderUrl = driveSync.folderUrl
+    }
+
+    private fun selectDay(day: LocalDate) {
+        selectedDay = day
+        calendarMonth = YearMonth.from(day)
+        refresh()
     }
 
     private fun addExpense(amountText: String, note: String, category: ExpenseCategory): String? {
@@ -457,6 +470,9 @@ class MainActivity : ComponentActivity() {
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    IconButton(onClick = { showCalendar = !showCalendar }) {
+                        Text(if (showCalendar) "☰" else "📅", fontSize = 20.sp)
+                    }
                     IconButton(onClick = { checkForUpdate() }, enabled = !updateBusy) {
                         if (updateBusy) {
                             CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
@@ -562,7 +578,43 @@ class MainActivity : ComponentActivity() {
                 }
 
                 HorizontalDivider()
-                Text("ההוצאות של היום", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+
+                if (showCalendar) {
+                    MonthCalendar(
+                        month = calendarMonth,
+                        selectedDay = selectedDay,
+                        totals = monthTotals,
+                        onMonthChange = {
+                            calendarMonth = it
+                            monthTotals = store.totalsForMonth(it)
+                        },
+                        onDayClick = { day ->
+                            selectDay(day)
+                        },
+                        formatShekels = ::compactShekels,
+                    )
+                    Text(
+                        "לחץ על יום כדי לראות הוצאות. הסכום בתא = סה״כ אותו יום.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                val dayTitle = if (selectedDay == LocalDate.now()) {
+                    "ההוצאות של היום"
+                } else {
+                    "הוצאות ${selectedDay.format(dayTitleFormat)}"
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(dayTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    if (selectedDay != LocalDate.now()) {
+                        TextButton(onClick = { selectDay(LocalDate.now()) }) { Text("היום") }
+                    }
+                }
 
                 LazyColumn(
                     Modifier.weight(1f),
@@ -571,7 +623,11 @@ class MainActivity : ComponentActivity() {
                     if (expenses.isEmpty()) {
                         item {
                             Text(
-                                "עדיין אין הוצאות היום.",
+                                if (selectedDay == LocalDate.now()) {
+                                    "עדיין אין הוצאות היום."
+                                } else {
+                                    "אין הוצאות ביום הזה."
+                                },
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -715,6 +771,7 @@ private val moneyFormat = NumberFormat.getCurrencyInstance(Locale("he", "IL")).a
     minimumFractionDigits = 0
 }
 private val timeFormat = DateTimeFormatter.ofPattern("HH:mm")
+private val dayTitleFormat = DateTimeFormatter.ofPattern("d/M/yyyy")
 
 private fun formatMoney(agorot: Int): String = moneyFormat.format(agorot / 100.0)
 
