@@ -5,6 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.UUID
@@ -58,10 +59,33 @@ class ExpenseStore(context: Context) {
         save(all().filterNot { it.id == id })
     }
 
-    fun today(): List<Expense> {
+    fun today(): List<Expense> = forDay(LocalDate.now())
+
+    fun forDay(day: LocalDate): List<Expense> {
         ensureSettled()
-        val today = LocalDate.now()
-        return all().filter { it.day == today }
+        return all().filter { it.day == day }
+    }
+
+    data class DayTotal(
+        val personalAgorot: Int,
+        val homeAgorot: Int,
+    ) {
+        val totalAgorot: Int get() = personalAgorot + homeAgorot
+    }
+
+    /** Totals per day in [month], for calendar cells. */
+    fun totalsForMonth(month: YearMonth): Map<LocalDate, DayTotal> {
+        ensureSettled()
+        val start = month.atDay(1)
+        val end = month.atEndOfMonth()
+        val map = linkedMapOf<LocalDate, DayTotal>()
+        all().filter { it.day in start..end }.groupBy { it.day }.forEach { (day, list) ->
+            map[day] = DayTotal(
+                personalAgorot = list.filter { !it.isHome }.sumOf { it.amountAgorot },
+                homeAgorot = list.filter { it.isHome }.sumOf { it.amountAgorot },
+            )
+        }
+        return map
     }
 
     fun openingTodayAgorot(): Int {
