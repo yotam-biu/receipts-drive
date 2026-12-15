@@ -42,7 +42,6 @@ class ExpenseStore(context: Context) {
     }
 
     fun add(amountShekels: Double, note: String, category: ExpenseCategory): Expense {
-        ensureSettled()
         val expense = Expense(
             id = UUID.randomUUID().toString(),
             amountAgorot = Math.round(amountShekels * 100).toInt(),
@@ -51,12 +50,14 @@ class ExpenseStore(context: Context) {
             category = category,
         )
         save(listOf(expense) + all())
+        ensureSettled()
         return expense
     }
 
     fun delete(id: String) {
-        ensureSettled()
         save(all().filterNot { it.id == id })
+        // Recalculate after mutation so deleting yesterday restores today's carryover.
+        ensureSettled()
     }
 
     fun today(): List<Expense> = forDay(LocalDate.now())
@@ -101,34 +102,49 @@ class ExpenseStore(context: Context) {
 
     fun localUpdatedAt(): Long = prefs.getLong(KEY_UPDATED_AT, 0L)
 
+    /**
+     * Always recompute today's opening from the epoch + current expenses.
+     * That way deleting/editing past personal expenses updates carryover immediately.
+     */
     fun ensureSettled() {
         val today = LocalDate.now()
-        if (!prefs.contains(KEY_BALANCE_DAY)) {
-            prefs.edit()
-                .putString(KEY_BALANCE_DAY, today.toString())
-                .putInt(KEY_OPENING, DAILY_CREDIT_AGOROT)
-                .apply()
-            return
-        }
-
-        var day = LocalDate.parse(prefs.getString(KEY_BALANCE_DAY, today.toString()))
-        var opening = prefs.getInt(KEY_OPENING, DAILY_CREDIT_AGOROT)
-        if (!day.isBefore(today)) return
-
+        migrateEpochIfNeeded(today)
+        val epoch = LocalDate.parse(prefs.getString(KEY_EPOCH_DAY, today.toString()))
+        var opening = prefs.getInt(KEY_EPOCH_OPENING, DAILY_CREDIT_AGOROT)
         val expenses = all()
+
+        var day = epoch
         while (day.isBefore(today)) {
             val spent = expenses
                 .filter { it.day == day && !it.isHome }
                 .sumOf { it.amountAgorot }
-            val leftover = opening - spent
-            opening = leftover + DAILY_CREDIT_AGOROT
+            opening = opening - spent + DAILY_CREDIT_AGOROT
             day = day.plusDays(1)
         }
+
+        val prevOpening = prefs.getInt(KEY_OPENING, Int.MIN_VALUE)
+        val prevDay = prefs.getString(KEY_BALANCE_DAY, null)
         prefs.edit()
             .putString(KEY_BALANCE_DAY, today.toString())
             .putInt(KEY_OPENING, opening)
             .apply()
-        touchUpdatedAt()
+        if (prevDay != today.toString() || prevOpening != opening) {
+            touchUpdatedAt()
+        }
+    }
+
+    /**
+     * First-time / upgrade: anchor the ledger at the earliest known expense day
+     * (or today) with a fresh daily credit. Today's opening is then derived only
+     * from expenses, so past deletes/edits always flow into the current balance.
+     */
+    private fun migrateEpochIfNeeded(today: LocalDate) {
+        if (prefs.contains(KEY_EPOCH_DAY) && prefs.contains(KEY_EPOCH_OPENING)) return
+        val epochDay = all().minOfOrNull { it.day } ?: today
+        prefs.edit()
+            .putString(KEY_EPOCH_DAY, epochDay.toString())
+            .putInt(KEY_EPOCH_OPENING, DAILY_CREDIT_AGOROT)
+            .apply()
     }
 
     fun toSnapshotJson(): JSONObject {
@@ -178,9 +194,19 @@ class ExpenseStore(context: Context) {
                 KEY_EXPENSES,
                 JSONArray().also { a -> expenses.forEach { e -> a.put(expenseToJson(e)) } }.toString(),
             )
-        if (json.has("balanceDay")) editor.putString(KEY_BALANCE_DAY, json.getString("balanceDay"))
-        if (json.has("openingAgorot")) editor.putInt(KEY_OPENING, json.getInt("openingAgorot"))
-        editor.putLong(KEY_UPDATED_AT, remoteUpdated.takeIf { it > 0 } ?: System.currentTimeMillis())
+        val balanceDay = json.optString("balanceDay", LocalDate.now().toString())
+        val opening = if (json.has("openingAgorot")) {
+            json.getInt("openingAgorot")
+        } else {
+            DAILY_CREDIT_AGOROT
+        }
+        // Treat the remote balance as a new epoch so local recalculation stays consistent.
+        editor
+            .putString(KEY_BALANCE_DAY, balanceDay)
+            .putInt(KEY_OPENING, opening)
+            .putString(KEY_EPOCH_DAY, balanceDay)
+            .putInt(KEY_EPOCH_OPENING, opening)
+            .putLong(KEY_UPDATED_AT, remoteUpdated.takeIf { it > 0 } ?: System.currentTimeMillis())
         editor.apply()
         ensureSettled()
         return true
@@ -229,6 +255,9 @@ class ExpenseStore(context: Context) {
         private const val KEY_EXPENSES = "expenses"
         private const val KEY_BALANCE_DAY = "balance_day"
         private const val KEY_OPENING = "opening_agorot"
+        private const val KEY_EPOCH_DAY = "epoch_day"
+        private const val KEY_EPOCH_OPENING = "epoch_opening_agorot"
         private const val KEY_UPDATED_AT = "updated_at"
     }
 }
+
