@@ -313,16 +313,17 @@ class MainActivity : ComponentActivity() {
 
     private fun cloudSetupHint(): String {
         val sha1 = AppSigning.sha1(this)
-        return "ב-Google Cloud צריך Android OAuth client עם\n" +
-            "package: $packageName\n" +
-            "SHA-1: $sha1\n" +
-            "+ להפעיל Google Drive API"
+        return "אם Access blocked / 403: ב-Google Cloud → Audience\n" +
+            "Publish app — או הוסף Test user את המייל שבחרת.\n" +
+            "Android client: $packageName\nSHA-1: $sha1"
     }
 
     private fun describeDriveError(e: Exception): String = when {
         e is ApiException && e.statusCode == CommonStatusCodes.DEVELOPER_ERROR ->
             "שגיאת רישום (10): Android Client ב-Google Cloud לא תואם לחתימה"
         e is ApiException && e.statusCode == CommonStatusCodes.NETWORK_ERROR -> "אין חיבור לרשת"
+        e is ApiException && e.statusCode == 12501 ->
+            "הגישה נחסמה (403). הוסף Test user או פרסם את האפליקציה ב-Audience"
         e is ApiException -> "שגיאת Google (${e.statusCode}): ${e.message?.take(80)}"
         e is DriveException -> "שגיאת Drive (${e.code}): ${e.message?.take(60)}"
         e is java.io.IOException -> "שגיאת רשת: ${e.message?.take(60)}"
@@ -446,188 +447,184 @@ class MainActivity : ComponentActivity() {
         var expensePendingDelete by remember { mutableStateOf<Expense?>(null) }
 
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .systemBarsPadding()
-                    .imePadding()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+            if (showCalendar) {
+                CalendarScreen(
+                    onBack = {
+                        showCalendar = false
+                        selectDay(LocalDate.now())
+                    },
+                    onDeleteRequest = { expensePendingDelete = it },
+                )
+            } else {
+                // Single LazyColumn so the whole home screen (form + expenses) scrolls.
+                LazyColumn(
+                    Modifier
+                        .fillMaxSize()
+                        .systemBarsPadding()
+                        .imePadding()
+                        .padding(horizontal = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 20.dp),
                 ) {
-                    Column(Modifier.weight(1f)) {
+                    item {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "קרדיט יומי",
+                                    style = MaterialTheme.typography.headlineMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    "גרסה $versionName",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            IconButton(onClick = {
+                                calendarMonth = YearMonth.now()
+                                monthTotals = store.totalsForMonth(calendarMonth)
+                                selectDay(LocalDate.now())
+                                showCalendar = true
+                            }) {
+                                Text("📅", fontSize = 20.sp)
+                            }
+                            IconButton(onClick = { checkForUpdate() }, enabled = !updateBusy) {
+                                if (updateBusy) {
+                                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Text("↻", fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+
+                    updateMessage?.let { msg ->
+                        item { Text(msg, style = MaterialTheme.typography.bodySmall) }
+                    }
+
+                    item {
                         Text(
-                            "קרדיט יומי",
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            "גרסה $versionName",
-                            style = MaterialTheme.typography.labelSmall,
+                            "כל יום מתווספים ${ExpenseStore.DAILY_CREDIT_SHEKELS} ₪. מה שלא נוצל עובר ליום הבא.",
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
-                    IconButton(onClick = { showCalendar = !showCalendar }) {
-                        Text(if (showCalendar) "☰" else "📅", fontSize = 20.sp)
+
+                    item { RemainingCard(remainingAgorot, openingAgorot, carriedAgorot) }
+
+                    item {
+                        OutlinedTextField(
+                            value = amount,
+                            onValueChange = {
+                                amount = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' }
+                                formError = null
+                            },
+                            label = { Text("סכום (₪)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
                     }
-                    IconButton(onClick = { checkForUpdate() }, enabled = !updateBusy) {
-                        if (updateBusy) {
-                            CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                        } else {
-                            Text("↻", fontSize = 26.sp, fontWeight = FontWeight.Bold)
+                    item {
+                        OutlinedTextField(
+                            value = note,
+                            onValueChange = { note = it; formError = null },
+                            label = { Text("הערה, למשל: קפה / סופר") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    item {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            FilterChip(
+                                selected = !forHome,
+                                onClick = { forHome = false },
+                                label = { Text("קרדיט יומי") },
+                            )
+                            FilterChip(
+                                selected = forHome,
+                                onClick = { forHome = true },
+                                label = { Text("הוצאות לבית") },
+                            )
                         }
                     }
-                }
-
-                updateMessage?.let {
-                    Text(it, style = MaterialTheme.typography.bodySmall)
-                }
-
-                Text(
-                    "כל יום מתווספים ${ExpenseStore.DAILY_CREDIT_SHEKELS} ₪. מה שלא נוצל עובר ליום הבא.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-
-                RemainingCard(remainingAgorot, openingAgorot, carriedAgorot)
-
-                OutlinedTextField(
-                    value = amount,
-                    onValueChange = {
-                        amount = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' }
-                        formError = null
-                    },
-                    label = { Text("סכום (₪)") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it; formError = null },
-                    label = { Text("הערה, למשל: קפה / סופר") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilterChip(
-                        selected = !forHome,
-                        onClick = { forHome = false },
-                        label = { Text("קרדיט יומי") },
-                    )
-                    FilterChip(
-                        selected = forHome,
-                        onClick = { forHome = true },
-                        label = { Text("הוצאות לבית") },
-                    )
-                }
-                if (forHome) {
-                    Text(
-                        "הוצאות לבית נשמרות בתיעוד, ולא יורדות מהקרדיט היומי.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                formError?.let {
-                    Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                }
-                Button(
-                    onClick = {
-                        val category = if (forHome) ExpenseCategory.HOME else ExpenseCategory.PERSONAL
-                        val err = addExpense(amount, note, category)
-                        if (err != null) {
-                            formError = err
-                        } else {
-                            amount = ""
-                            note = ""
-                            formError = null
+                    if (forHome) {
+                        item {
+                            Text(
+                                "הוצאות בית נשמרות בתיעוד, ולא יורדות מהקרדיט היומי.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
-                    },
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
-                ) {
-                    Text(if (forHome) "רשום הוצאת בית" else "רשום הוצאה")
-                }
-
-                OutlinedButton(
-                    onClick = { syncDrive(showErrors = true) },
-                    enabled = !driveBusy,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    if (driveBusy) {
-                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    } else {
-                        Text("סנכרן ל-Google Drive")
                     }
-                }
-                Text(driveStatus, style = MaterialTheme.typography.bodySmall)
-                driveSetupHint?.let { hint ->
-                    Text(
-                        hint,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
-                driveFolderUrl?.let { url ->
-                    TextButton(onClick = { openUrl(url) }) { Text("פתח תיקייה ב-Drive") }
-                }
-
-                HorizontalDivider()
-
-                if (showCalendar) {
-                    MonthCalendar(
-                        month = calendarMonth,
-                        selectedDay = selectedDay,
-                        totals = monthTotals,
-                        onMonthChange = {
-                            calendarMonth = it
-                            monthTotals = store.totalsForMonth(it)
-                        },
-                        onDayClick = { day ->
-                            selectDay(day)
-                        },
-                        formatShekels = ::compactShekels,
-                    )
-                    Text(
-                        "לחץ על יום כדי לראות הוצאות. הסכום בתא = סה״כ אותו יום.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                val dayTitle = if (selectedDay == LocalDate.now()) {
-                    "ההוצאות של היום"
-                } else {
-                    "הוצאות ${selectedDay.format(dayTitleFormat)}"
-                }
-                Row(
-                    Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(dayTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    if (selectedDay != LocalDate.now()) {
-                        TextButton(onClick = { selectDay(LocalDate.now()) }) { Text("היום") }
+                    formError?.let { err ->
+                        item {
+                            Text(err, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
                     }
-                }
+                    item {
+                        Button(
+                            onClick = {
+                                val category = if (forHome) ExpenseCategory.HOME else ExpenseCategory.PERSONAL
+                                val err = addExpense(amount, note, category)
+                                if (err != null) {
+                                    formError = err
+                                } else {
+                                    amount = ""
+                                    note = ""
+                                    formError = null
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth().height(52.dp),
+                        ) {
+                            Text(if (forHome) "רשום הוצאת בית" else "רשום הוצאה")
+                        }
+                    }
 
-                LazyColumn(
-                    Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                    item {
+                        OutlinedButton(
+                            onClick = { syncDrive(showErrors = true) },
+                            enabled = !driveBusy,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            if (driveBusy) {
+                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            } else {
+                                Text("סנכרן ל-Google Drive")
+                            }
+                        }
+                    }
+                    item { Text(driveStatus, style = MaterialTheme.typography.bodySmall) }
+                    driveSetupHint?.let { hint ->
+                        item {
+                            Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                    driveFolderUrl?.let { url ->
+                        item {
+                            TextButton(onClick = { openUrl(url) }) { Text("פתח תיקייה ב-Drive") }
+                        }
+                    }
+
+                    item {
+                        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                        Text(
+                            "ההוצאות של היום",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+
                     if (expenses.isEmpty()) {
                         item {
                             Text(
-                                if (selectedDay == LocalDate.now()) {
-                                    "עדיין אין הוצאות היום."
-                                } else {
-                                    "אין הוצאות ביום הזה."
-                                },
+                                "עדיין אין הוצאות היום.",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
@@ -688,6 +685,84 @@ class MainActivity : ComponentActivity() {
                     ) { Text("אחר כך") }
                 },
             )
+        }
+    }
+
+    @Composable
+    private fun CalendarScreen(
+        onBack: () -> Unit,
+        onDeleteRequest: (Expense) -> Unit,
+    ) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .systemBarsPadding()
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onBack) { Text("→ חזרה") }
+                Text(
+                    "לוח שנה",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            MonthCalendar(
+                month = calendarMonth,
+                selectedDay = selectedDay,
+                totals = monthTotals,
+                onMonthChange = {
+                    calendarMonth = it
+                    monthTotals = store.totalsForMonth(it)
+                },
+                onDayClick = { day -> selectDay(day) },
+                formatShekels = ::compactShekels,
+            )
+
+            Text(
+                "לחץ על יום כדי לראות הוצאות. הסכום בתא = סה״כ אותו יום.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            val dayTitle = if (selectedDay == LocalDate.now()) {
+                "ההוצאות של היום"
+            } else {
+                "הוצאות ${selectedDay.format(dayTitleFormat)}"
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(dayTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                if (selectedDay != LocalDate.now()) {
+                    TextButton(onClick = { selectDay(LocalDate.now()) }) { Text("היום") }
+                }
+            }
+
+            LazyColumn(
+                Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (expenses.isEmpty()) {
+                    item {
+                        Text(
+                            "אין הוצאות ביום הזה.",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                items(expenses, key = { it.id }) { expense ->
+                    ExpenseRow(expense = expense, onClick = { onDeleteRequest(expense) })
+                }
+            }
         }
     }
 
