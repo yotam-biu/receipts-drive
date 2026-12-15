@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -28,6 +29,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -197,12 +199,12 @@ class MainActivity : ComponentActivity() {
         driveFolderUrl = driveSync.folderUrl
     }
 
-    private fun addExpense(amountText: String, note: String): String? {
+    private fun addExpense(amountText: String, note: String, category: ExpenseCategory): String? {
         val normalized = amountText.trim().replace(',', '.')
         val amount = normalized.toDoubleOrNull()
         if (amount == null || amount <= 0) return "הזן סכום תקין"
         if (amount > 100_000) return "סכום גדול מדי"
-        store.add(amount, note)
+        store.add(amount, note, category)
         refresh()
         syncDrive(showErrors = false)
         return null
@@ -427,6 +429,8 @@ class MainActivity : ComponentActivity() {
         var amount by remember { mutableStateOf("") }
         var note by remember { mutableStateOf("") }
         var formError by remember { mutableStateOf<String?>(null) }
+        var forHome by remember { mutableStateOf(false) }
+        var expensePendingDelete by remember { mutableStateOf<Expense?>(null) }
 
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(
@@ -492,12 +496,35 @@ class MainActivity : ComponentActivity() {
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = !forHome,
+                        onClick = { forHome = false },
+                        label = { Text("קרדיט יומי") },
+                    )
+                    FilterChip(
+                        selected = forHome,
+                        onClick = { forHome = true },
+                        label = { Text("הוצאות לבית") },
+                    )
+                }
+                if (forHome) {
+                    Text(
+                        "הוצאות לבית נשמרות בתיעוד, ולא יורדות מהקרדיט היומי.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 formError?.let {
                     Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 }
                 Button(
                     onClick = {
-                        val err = addExpense(amount, note)
+                        val category = if (forHome) ExpenseCategory.HOME else ExpenseCategory.PERSONAL
+                        val err = addExpense(amount, note, category)
                         if (err != null) {
                             formError = err
                         } else {
@@ -508,7 +535,7 @@ class MainActivity : ComponentActivity() {
                     },
                     modifier = Modifier.fillMaxWidth().height(52.dp),
                 ) {
-                    Text("רשום הוצאה")
+                    Text(if (forHome) "רשום הוצאת בית" else "רשום הוצאה")
                 }
 
                 OutlinedButton(
@@ -550,10 +577,39 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     items(expenses, key = { it.id }) { expense ->
-                        ExpenseRow(expense, onDelete = { deleteExpense(expense.id) })
+                        ExpenseRow(
+                            expense = expense,
+                            onClick = { expensePendingDelete = expense },
+                        )
                     }
                 }
             }
+        }
+
+        expensePendingDelete?.let { expense ->
+            AlertDialog(
+                onDismissRequest = { expensePendingDelete = null },
+                title = { Text("למחוק הוצאה?") },
+                text = {
+                    val label = buildString {
+                        append(formatMoney(expense.amountAgorot))
+                        if (expense.note.isNotBlank()) append(" — ${expense.note}")
+                        if (expense.isHome) append(" (בית)")
+                    }
+                    Text(label)
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            deleteExpense(expense.id)
+                            expensePendingDelete = null
+                        },
+                    ) { Text("מחק") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { expensePendingDelete = null }) { Text("ביטול") }
+                },
+            )
         }
 
         pendingUpdate?.let { info ->
@@ -618,20 +674,36 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun ExpenseRow(expense: Expense, onDelete: () -> Unit) {
-        Card(Modifier.fillMaxWidth()) {
+    private fun ExpenseRow(expense: Expense, onClick: () -> Unit) {
+        Card(
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onClick),
+        ) {
             Row(
                 Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text(formatMoney(expense.amountAgorot), fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(formatMoney(expense.amountAgorot), fontWeight = FontWeight.SemiBold)
+                        if (expense.isHome) {
+                            Text(
+                                "בית",
+                                color = MaterialTheme.colorScheme.primary,
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
                     if (expense.note.isNotBlank()) {
                         Text(expense.note, style = MaterialTheme.typography.bodyMedium)
                     }
-                    Text(formatTime(expense.createdAtMs), style = MaterialTheme.typography.labelSmall)
+                    Text(
+                        "${formatTime(expense.createdAtMs)} · לחץ למחיקה",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-                TextButton(onClick = onDelete) { Text("מחק") }
             }
         }
     }
