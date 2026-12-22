@@ -10,9 +10,10 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.UUID
 
-enum class ExpenseCategory {
-    PERSONAL, // נספר מול הקרדיט היומי
-    HOME,     // הוצאות לבית — לא יורדות מהקרדיט
+enum class ExpenseCategory(val label: String) {
+    PERSONAL("קרדיט יומי"), // נספר מול הקרדיט היומי
+    VACATION("חופשה"),      // יורד מקופת החופשה, לא מהקרדיט היומי
+    HOME("בית"),            // הוצאות לבית — לא יורדות מהקרדיט
 }
 
 data class Expense(
@@ -26,6 +27,7 @@ data class Expense(
         get() = Instant.ofEpochMilli(createdAtMs).atZone(ZoneId.systemDefault()).toLocalDate()
 
     val isHome: Boolean get() = category == ExpenseCategory.HOME
+    val isPersonal: Boolean get() = category == ExpenseCategory.PERSONAL
 }
 
 class ExpenseStore(context: Context) {
@@ -60,6 +62,26 @@ class ExpenseStore(context: Context) {
         ensureSettled()
     }
 
+    fun update(id: String, amountShekels: Double, note: String, category: ExpenseCategory) {
+        save(
+            all().map {
+                if (it.id == id) {
+                    it.copy(
+                        amountAgorot = Math.round(amountShekels * 100).toInt(),
+                        note = note.trim(),
+                        category = category,
+                    )
+                } else {
+                    it
+                }
+            },
+        )
+        ensureSettled()
+    }
+
+    fun vacationRemainingAgorot(): Int =
+        VACATION_POT_AGOROT - all().filter { it.category == ExpenseCategory.VACATION }.sumOf { it.amountAgorot }
+
     fun today(): List<Expense> = forDay(LocalDate.now())
 
     fun forDay(day: LocalDate): List<Expense> {
@@ -69,9 +91,10 @@ class ExpenseStore(context: Context) {
 
     data class DayTotal(
         val personalAgorot: Int,
+        val vacationAgorot: Int,
         val homeAgorot: Int,
     ) {
-        val totalAgorot: Int get() = personalAgorot + homeAgorot
+        val totalAgorot: Int get() = personalAgorot + vacationAgorot + homeAgorot
     }
 
     /** Totals per day in [month], for calendar cells. */
@@ -82,7 +105,8 @@ class ExpenseStore(context: Context) {
         val map = linkedMapOf<LocalDate, DayTotal>()
         all().filter { it.day in start..end }.groupBy { it.day }.forEach { (day, list) ->
             map[day] = DayTotal(
-                personalAgorot = list.filter { !it.isHome }.sumOf { it.amountAgorot },
+                personalAgorot = list.filter { it.isPersonal }.sumOf { it.amountAgorot },
+                vacationAgorot = list.filter { it.category == ExpenseCategory.VACATION }.sumOf { it.amountAgorot },
                 homeAgorot = list.filter { it.isHome }.sumOf { it.amountAgorot },
             )
         }
@@ -96,7 +120,7 @@ class ExpenseStore(context: Context) {
 
     /** Only personal expenses reduce the daily credit. */
     fun remainingTodayAgorot(): Int =
-        openingTodayAgorot() - today().filter { !it.isHome }.sumOf { it.amountAgorot }
+        openingTodayAgorot() - today().filter { it.isPersonal }.sumOf { it.amountAgorot }
 
     fun carriedOverAgorot(): Int = openingTodayAgorot() - DAILY_CREDIT_AGOROT
 
@@ -116,7 +140,7 @@ class ExpenseStore(context: Context) {
         var day = epoch
         while (day.isBefore(today)) {
             val spent = expenses
-                .filter { it.day == day && !it.isHome }
+                .filter { it.day == day && it.isPersonal }
                 .sumOf { it.amountAgorot }
             opening = opening - spent + DAILY_CREDIT_AGOROT
             day = day.plusDays(1)
@@ -166,7 +190,7 @@ class ExpenseStore(context: Context) {
         all().sortedBy { it.createdAtMs }.forEach { e ->
             val zdt = Instant.ofEpochMilli(e.createdAtMs).atZone(zone)
             val note = e.note.replace("\"", "\"\"")
-            val cat = if (e.isHome) "home" else "personal"
+            val cat = e.category.name.lowercase()
             sb.append(zdt.format(dateFmt)).append(',')
                 .append(zdt.format(timeFmt)).append(',')
                 .append("%.2f".format(java.util.Locale.US, e.amountAgorot / 100.0)).append(',')
@@ -216,6 +240,7 @@ class ExpenseStore(context: Context) {
         val catRaw = o.optString("category", "PERSONAL")
         val category = when (catRaw.uppercase()) {
             "HOME", "בית" -> ExpenseCategory.HOME
+            "VACATION", "חופשה" -> ExpenseCategory.VACATION
             else -> ExpenseCategory.PERSONAL
         }
         return Expense(
@@ -251,6 +276,8 @@ class ExpenseStore(context: Context) {
     companion object {
         const val DAILY_CREDIT_SHEKELS = 100
         const val DAILY_CREDIT_AGOROT = DAILY_CREDIT_SHEKELS * 100
+        const val VACATION_POT_SHEKELS = 500
+        const val VACATION_POT_AGOROT = VACATION_POT_SHEKELS * 100
         private const val PREFS = "daily_credit"
         private const val KEY_EXPENSES = "expenses"
         private const val KEY_BALANCE_DAY = "balance_day"

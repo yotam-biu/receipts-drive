@@ -89,6 +89,7 @@ class MainActivity : ComponentActivity() {
     private var remainingAgorot by mutableStateOf(ExpenseStore.DAILY_CREDIT_AGOROT)
     private var openingAgorot by mutableStateOf(ExpenseStore.DAILY_CREDIT_AGOROT)
     private var carriedAgorot by mutableStateOf(0)
+    private var vacationRemainingAgorot by mutableStateOf(ExpenseStore.VACATION_POT_AGOROT)
     private var versionName by mutableStateOf("")
     private var updateMessage by mutableStateOf<String?>(null)
     private var updateBusy by mutableStateOf(false)
@@ -203,6 +204,7 @@ class MainActivity : ComponentActivity() {
         remainingAgorot = store.remainingTodayAgorot()
         openingAgorot = store.openingTodayAgorot()
         carriedAgorot = store.carriedOverAgorot()
+        vacationRemainingAgorot = store.vacationRemainingAgorot()
         driveFolderUrl = driveSync.folderUrl
     }
 
@@ -212,12 +214,28 @@ class MainActivity : ComponentActivity() {
         refresh()
     }
 
+    private fun parseAmount(amountText: String): Pair<Double?, String?> {
+        val amount = amountText.trim().replace(',', '.').toDoubleOrNull()
+        return when {
+            amount == null || amount <= 0 -> null to "הזן סכום תקין"
+            amount > 100_000 -> null to "סכום גדול מדי"
+            else -> amount to null
+        }
+    }
+
     private fun addExpense(amountText: String, note: String, category: ExpenseCategory): String? {
-        val normalized = amountText.trim().replace(',', '.')
-        val amount = normalized.toDoubleOrNull()
-        if (amount == null || amount <= 0) return "הזן סכום תקין"
-        if (amount > 100_000) return "סכום גדול מדי"
+        val (amount, err) = parseAmount(amountText)
+        if (amount == null) return err
         store.add(amount, note, category)
+        refresh()
+        syncDrive(showErrors = false)
+        return null
+    }
+
+    private fun updateExpense(id: String, amountText: String, note: String, category: ExpenseCategory): String? {
+        val (amount, err) = parseAmount(amountText)
+        if (amount == null) return err
+        store.update(id, amount, note, category)
         refresh()
         syncDrive(showErrors = false)
         return null
@@ -443,8 +461,8 @@ class MainActivity : ComponentActivity() {
         var amount by remember { mutableStateOf("") }
         var note by remember { mutableStateOf("") }
         var formError by remember { mutableStateOf<String?>(null) }
-        var forHome by remember { mutableStateOf(false) }
-        var expensePendingDelete by remember { mutableStateOf<Expense?>(null) }
+        var category by remember { mutableStateOf(ExpenseCategory.PERSONAL) }
+        var expenseEditing by remember { mutableStateOf<Expense?>(null) }
 
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             if (showCalendar) {
@@ -453,7 +471,7 @@ class MainActivity : ComponentActivity() {
                         showCalendar = false
                         selectDay(LocalDate.now())
                     },
-                    onDeleteRequest = { expensePendingDelete = it },
+                    onEditRequest = { expenseEditing = it },
                 )
             } else {
                 // Single LazyColumn so the whole home screen (form + expenses) scrolls.
@@ -514,6 +532,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                     item { RemainingCard(remainingAgorot, openingAgorot, carriedAgorot) }
+                    item { VacationCard(vacationRemainingAgorot) }
 
                     item {
                         OutlinedTextField(
@@ -537,27 +556,11 @@ class MainActivity : ComponentActivity() {
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
-                    item {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            FilterChip(
-                                selected = !forHome,
-                                onClick = { forHome = false },
-                                label = { Text("קרדיט יומי") },
-                            )
-                            FilterChip(
-                                selected = forHome,
-                                onClick = { forHome = true },
-                                label = { Text("הוצאות לבית") },
-                            )
-                        }
-                    }
-                    if (forHome) {
+                    item { CategoryChips(category, onSelect = { category = it }) }
+                    categoryHint(category)?.let { hint ->
                         item {
                             Text(
-                                "הוצאות בית נשמרות בתיעוד, ולא יורדות מהקרדיט היומי.",
+                                hint,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -571,7 +574,6 @@ class MainActivity : ComponentActivity() {
                     item {
                         Button(
                             onClick = {
-                                val category = if (forHome) ExpenseCategory.HOME else ExpenseCategory.PERSONAL
                                 val err = addExpense(amount, note, category)
                                 if (err != null) {
                                     formError = err
@@ -583,7 +585,13 @@ class MainActivity : ComponentActivity() {
                             },
                             modifier = Modifier.fillMaxWidth().height(52.dp),
                         ) {
-                            Text(if (forHome) "רשום הוצאת בית" else "רשום הוצאה")
+                            Text(
+                                when (category) {
+                                    ExpenseCategory.PERSONAL -> "רשום הוצאה"
+                                    ExpenseCategory.VACATION -> "רשום הוצאת חופשה"
+                                    ExpenseCategory.HOME -> "רשום הוצאת בית"
+                                },
+                            )
                         }
                     }
 
@@ -632,37 +640,15 @@ class MainActivity : ComponentActivity() {
                     items(expenses, key = { it.id }) { expense ->
                         ExpenseRow(
                             expense = expense,
-                            onClick = { expensePendingDelete = expense },
+                            onClick = { expenseEditing = expense },
                         )
                     }
                 }
             }
         }
 
-        expensePendingDelete?.let { expense ->
-            AlertDialog(
-                onDismissRequest = { expensePendingDelete = null },
-                title = { Text("למחוק הוצאה?") },
-                text = {
-                    val label = buildString {
-                        append(formatMoney(expense.amountAgorot))
-                        if (expense.note.isNotBlank()) append(" — ${expense.note}")
-                        if (expense.isHome) append(" (בית)")
-                    }
-                    Text(label)
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            deleteExpense(expense.id)
-                            expensePendingDelete = null
-                        },
-                    ) { Text("מחק") }
-                },
-                dismissButton = {
-                    TextButton(onClick = { expensePendingDelete = null }) { Text("ביטול") }
-                },
-            )
+        expenseEditing?.let { expense ->
+            EditExpenseDialog(expense = expense, onDone = { expenseEditing = null })
         }
 
         pendingUpdate?.let { info ->
@@ -691,7 +677,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun CalendarScreen(
         onBack: () -> Unit,
-        onDeleteRequest: (Expense) -> Unit,
+        onEditRequest: (Expense) -> Unit,
     ) {
         Column(
             Modifier
@@ -726,7 +712,7 @@ class MainActivity : ComponentActivity() {
             )
 
             Text(
-                "לחץ על יום כדי לראות הוצאות. הסכום בתא = סה״כ אותו יום.",
+                "לחץ על יום כדי לראות הוצאות, ועל הוצאה כדי לערוך אותה. הסכום בתא = סה״כ אותו יום.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -760,7 +746,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 items(expenses, key = { it.id }) { expense ->
-                    ExpenseRow(expense = expense, onClick = { onDeleteRequest(expense) })
+                    ExpenseRow(expense = expense, onClick = { onEditRequest(expense) })
                 }
             }
         }
@@ -805,6 +791,146 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun VacationCard(remaining: Int) {
+        val over = remaining < 0
+        val container = if (over) Color(0xFFFFE8E6) else Color(0xFFE6F0FA)
+        val on = if (over) Color(0xFFB3261E) else Color(0xFF1A4F80)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = container),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                Text(
+                    if (over) "חריגה מקופת החופשה" else "נותר בקופת החופשה",
+                    color = on,
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                Text(
+                    formatMoney(remaining),
+                    color = on,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    "מתוך ${formatMoney(ExpenseStore.VACATION_POT_AGOROT)}",
+                    color = on.copy(alpha = 0.85f),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun CategoryChips(selected: ExpenseCategory, onSelect: (ExpenseCategory) -> Unit) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            ExpenseCategory.entries.forEach { cat ->
+                FilterChip(
+                    selected = selected == cat,
+                    onClick = { onSelect(cat) },
+                    label = { Text(cat.label) },
+                )
+            }
+        }
+    }
+
+    private fun categoryHint(category: ExpenseCategory): String? = when (category) {
+        ExpenseCategory.PERSONAL -> null
+        ExpenseCategory.VACATION ->
+            "הוצאות חופשה יורדות מקופה של ${ExpenseStore.VACATION_POT_SHEKELS} ₪, ולא מהקרדיט היומי."
+        ExpenseCategory.HOME -> "הוצאות בית נשמרות בתיעוד, ולא יורדות מהקרדיט היומי."
+    }
+
+    @Composable
+    private fun EditExpenseDialog(expense: Expense, onDone: () -> Unit) {
+        var amount by remember(expense.id) {
+            mutableStateOf(
+                (expense.amountAgorot / 100.0).let {
+                    if (it == it.toLong().toDouble()) it.toLong().toString() else "%.2f".format(Locale.US, it)
+                },
+            )
+        }
+        var note by remember(expense.id) { mutableStateOf(expense.note) }
+        var category by remember(expense.id) { mutableStateOf(expense.category) }
+        var error by remember(expense.id) { mutableStateOf<String?>(null) }
+        var confirmDelete by remember(expense.id) { mutableStateOf(false) }
+
+        if (confirmDelete) {
+            AlertDialog(
+                onDismissRequest = { confirmDelete = false },
+                title = { Text("למחוק הוצאה?") },
+                text = {
+                    Text(
+                        buildString {
+                            append(formatMoney(expense.amountAgorot))
+                            if (expense.note.isNotBlank()) append(" — ${expense.note}")
+                            append(" (${expense.category.label})")
+                        },
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        deleteExpense(expense.id)
+                        onDone()
+                    }) { Text("מחק", color = MaterialTheme.colorScheme.error) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { confirmDelete = false }) { Text("ביטול") }
+                },
+            )
+            return
+        }
+
+        AlertDialog(
+            onDismissRequest = onDone,
+            title = { Text("עריכת הוצאה") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = amount,
+                        onValueChange = {
+                            amount = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' }
+                            error = null
+                        },
+                        label = { Text("סכום (₪)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = note,
+                        onValueChange = { note = it },
+                        label = { Text("הערה") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Text("קטגוריה", style = MaterialTheme.typography.labelLarge)
+                    CategoryChips(category, onSelect = { category = it })
+                    error?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val err = updateExpense(expense.id, amount, note, category)
+                    if (err != null) error = err else onDone()
+                }) { Text("שמור") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { confirmDelete = true }) {
+                        Text("מחק", color = MaterialTheme.colorScheme.error)
+                    }
+                    TextButton(onClick = onDone) { Text("ביטול") }
+                }
+            },
+        )
+    }
+
+    @Composable
     private fun ExpenseRow(expense: Expense, onClick: () -> Unit) {
         Card(
             Modifier
@@ -818,9 +944,9 @@ class MainActivity : ComponentActivity() {
                 Column(Modifier.weight(1f)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(formatMoney(expense.amountAgorot), fontWeight = FontWeight.SemiBold)
-                        if (expense.isHome) {
+                        if (!expense.isPersonal) {
                             Text(
-                                "בית",
+                                expense.category.label,
                                 color = MaterialTheme.colorScheme.primary,
                                 style = MaterialTheme.typography.labelMedium,
                             )
@@ -830,7 +956,7 @@ class MainActivity : ComponentActivity() {
                         Text(expense.note, style = MaterialTheme.typography.bodyMedium)
                     }
                     Text(
-                        "${formatTime(expense.createdAtMs)} · לחץ למחיקה",
+                        "${formatTime(expense.createdAtMs)} · לחץ לעריכה",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
