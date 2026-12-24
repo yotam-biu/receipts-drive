@@ -79,8 +79,25 @@ class ExpenseStore(context: Context) {
         ensureSettled()
     }
 
+    /** Amounts live only on the device (and the user's private Drive), never in the repo or APK. */
+    val isConfigured: Boolean
+        get() = prefs.contains(KEY_DAILY_CREDIT) && prefs.contains(KEY_VACATION_POT)
+
+    val dailyCreditAgorot: Int get() = prefs.getInt(KEY_DAILY_CREDIT, 0)
+
+    val vacationPotAgorot: Int get() = prefs.getInt(KEY_VACATION_POT, 0)
+
+    fun setAmounts(dailyShekels: Double, vacationShekels: Double) {
+        prefs.edit()
+            .putInt(KEY_DAILY_CREDIT, Math.round(dailyShekels * 100).toInt())
+            .putInt(KEY_VACATION_POT, Math.round(vacationShekels * 100).toInt())
+            .apply()
+        touchUpdatedAt()
+        ensureSettled()
+    }
+
     fun vacationRemainingAgorot(): Int =
-        VACATION_POT_AGOROT - all().filter { it.category == ExpenseCategory.VACATION }.sumOf { it.amountAgorot }
+        vacationPotAgorot - all().filter { it.category == ExpenseCategory.VACATION }.sumOf { it.amountAgorot }
 
     fun today(): List<Expense> = forDay(LocalDate.now())
 
@@ -115,14 +132,14 @@ class ExpenseStore(context: Context) {
 
     fun openingTodayAgorot(): Int {
         ensureSettled()
-        return prefs.getInt(KEY_OPENING, DAILY_CREDIT_AGOROT)
+        return prefs.getInt(KEY_OPENING, dailyCreditAgorot)
     }
 
     /** Only personal expenses reduce the daily credit. */
     fun remainingTodayAgorot(): Int =
         openingTodayAgorot() - today().filter { it.isPersonal }.sumOf { it.amountAgorot }
 
-    fun carriedOverAgorot(): Int = openingTodayAgorot() - DAILY_CREDIT_AGOROT
+    fun carriedOverAgorot(): Int = openingTodayAgorot() - dailyCreditAgorot
 
     fun localUpdatedAt(): Long = prefs.getLong(KEY_UPDATED_AT, 0L)
 
@@ -133,8 +150,11 @@ class ExpenseStore(context: Context) {
     fun ensureSettled() {
         val today = LocalDate.now()
         migrateEpochIfNeeded(today)
+        val daily = dailyCreditAgorot
         val epoch = LocalDate.parse(prefs.getString(KEY_EPOCH_DAY, today.toString()))
-        var opening = prefs.getInt(KEY_EPOCH_OPENING, DAILY_CREDIT_AGOROT)
+        // Epoch opening is stored as carryover on top of the daily credit, so changing
+        // the daily amount later applies consistently to every day.
+        var opening = prefs.getInt(KEY_EPOCH_CARRY, 0) + daily
         val expenses = all()
 
         var day = epoch
@@ -142,7 +162,7 @@ class ExpenseStore(context: Context) {
             val spent = expenses
                 .filter { it.day == day && it.isPersonal }
                 .sumOf { it.amountAgorot }
-            opening = opening - spent + DAILY_CREDIT_AGOROT
+            opening = opening - spent + daily
             day = day.plusDays(1)
         }
 
@@ -163,11 +183,11 @@ class ExpenseStore(context: Context) {
      * from expenses, so past deletes/edits always flow into the current balance.
      */
     private fun migrateEpochIfNeeded(today: LocalDate) {
-        if (prefs.contains(KEY_EPOCH_DAY) && prefs.contains(KEY_EPOCH_OPENING)) return
+        if (prefs.contains(KEY_EPOCH_DAY)) return
         val epochDay = all().minOfOrNull { it.day } ?: today
         prefs.edit()
             .putString(KEY_EPOCH_DAY, epochDay.toString())
-            .putInt(KEY_EPOCH_OPENING, DAILY_CREDIT_AGOROT)
+            .putInt(KEY_EPOCH_CARRY, 0)
             .apply()
     }
 
@@ -175,11 +195,16 @@ class ExpenseStore(context: Context) {
         ensureSettled()
         val arr = JSONArray()
         all().forEach { e -> arr.put(expenseToJson(e)) }
-        return JSONObject()
+        val json = JSONObject()
             .put("updatedAt", localUpdatedAt().takeIf { it > 0 } ?: System.currentTimeMillis())
             .put("balanceDay", prefs.getString(KEY_BALANCE_DAY, LocalDate.now().toString()))
-            .put("openingAgorot", prefs.getInt(KEY_OPENING, DAILY_CREDIT_AGOROT))
+            .put("openingAgorot", prefs.getInt(KEY_OPENING, dailyCreditAgorot))
             .put("expenses", arr)
+        if (isConfigured) {
+            json.put("dailyCreditAgorot", dailyCreditAgorot)
+                .put("vacationPotAgorot", vacationPotAgorot)
+        }
+        return json
     }
 
     fun toCsv(): String {
@@ -218,18 +243,17 @@ class ExpenseStore(context: Context) {
                 KEY_EXPENSES,
                 JSONArray().also { a -> expenses.forEach { e -> a.put(expenseToJson(e)) } }.toString(),
             )
+        if (json.has("dailyCreditAgorot")) editor.putInt(KEY_DAILY_CREDIT, json.getInt("dailyCreditAgorot"))
+        if (json.has("vacationPotAgorot")) editor.putInt(KEY_VACATION_POT, json.getInt("vacationPotAgorot"))
+        val daily = json.optInt("dailyCreditAgorot", dailyCreditAgorot)
         val balanceDay = json.optString("balanceDay", LocalDate.now().toString())
-        val opening = if (json.has("openingAgorot")) {
-            json.getInt("openingAgorot")
-        } else {
-            DAILY_CREDIT_AGOROT
-        }
+        val opening = json.optInt("openingAgorot", daily)
         // Treat the remote balance as a new epoch so local recalculation stays consistent.
         editor
             .putString(KEY_BALANCE_DAY, balanceDay)
             .putInt(KEY_OPENING, opening)
             .putString(KEY_EPOCH_DAY, balanceDay)
-            .putInt(KEY_EPOCH_OPENING, opening)
+            .putInt(KEY_EPOCH_CARRY, opening - daily)
             .putLong(KEY_UPDATED_AT, remoteUpdated.takeIf { it > 0 } ?: System.currentTimeMillis())
         editor.apply()
         ensureSettled()
@@ -274,16 +298,14 @@ class ExpenseStore(context: Context) {
     }
 
     companion object {
-        const val DAILY_CREDIT_SHEKELS = 100
-        const val DAILY_CREDIT_AGOROT = DAILY_CREDIT_SHEKELS * 100
-        const val VACATION_POT_SHEKELS = 500
-        const val VACATION_POT_AGOROT = VACATION_POT_SHEKELS * 100
         private const val PREFS = "daily_credit"
+        private const val KEY_DAILY_CREDIT = "daily_credit_agorot"
+        private const val KEY_VACATION_POT = "vacation_pot_agorot"
         private const val KEY_EXPENSES = "expenses"
         private const val KEY_BALANCE_DAY = "balance_day"
         private const val KEY_OPENING = "opening_agorot"
         private const val KEY_EPOCH_DAY = "epoch_day"
-        private const val KEY_EPOCH_OPENING = "epoch_opening_agorot"
+        private const val KEY_EPOCH_CARRY = "epoch_carry_agorot"
         private const val KEY_UPDATED_AT = "updated_at"
     }
 }

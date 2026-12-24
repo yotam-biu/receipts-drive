@@ -86,10 +86,13 @@ class MainActivity : ComponentActivity() {
     private var showCalendar by mutableStateOf(false)
     private var monthTotals by mutableStateOf<Map<LocalDate, ExpenseStore.DayTotal>>(emptyMap())
     private var expenses by mutableStateOf<List<Expense>>(emptyList())
-    private var remainingAgorot by mutableStateOf(ExpenseStore.DAILY_CREDIT_AGOROT)
-    private var openingAgorot by mutableStateOf(ExpenseStore.DAILY_CREDIT_AGOROT)
+    private var remainingAgorot by mutableStateOf(0)
+    private var openingAgorot by mutableStateOf(0)
     private var carriedAgorot by mutableStateOf(0)
-    private var vacationRemainingAgorot by mutableStateOf(ExpenseStore.VACATION_POT_AGOROT)
+    private var vacationRemainingAgorot by mutableStateOf(0)
+    private var dailyCreditAgorot by mutableStateOf(0)
+    private var vacationPotAgorot by mutableStateOf(0)
+    private var showSettings by mutableStateOf(false)
     private var versionName by mutableStateOf("")
     private var updateMessage by mutableStateOf<String?>(null)
     private var updateBusy by mutableStateOf(false)
@@ -205,6 +208,9 @@ class MainActivity : ComponentActivity() {
         openingAgorot = store.openingTodayAgorot()
         carriedAgorot = store.carriedOverAgorot()
         vacationRemainingAgorot = store.vacationRemainingAgorot()
+        dailyCreditAgorot = store.dailyCreditAgorot
+        vacationPotAgorot = store.vacationPotAgorot
+        if (!store.isConfigured) showSettings = true
         driveFolderUrl = driveSync.folderUrl
     }
 
@@ -509,6 +515,9 @@ class MainActivity : ComponentActivity() {
                             }) {
                                 Text("📅", fontSize = 20.sp)
                             }
+                            IconButton(onClick = { showSettings = true }) {
+                                Text("⚙", fontSize = 22.sp)
+                            }
                             IconButton(onClick = { checkForUpdate() }, enabled = !updateBusy) {
                                 if (updateBusy) {
                                     CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
@@ -525,7 +534,7 @@ class MainActivity : ComponentActivity() {
 
                     item {
                         Text(
-                            "כל יום מתווספים ${ExpenseStore.DAILY_CREDIT_SHEKELS} ₪. מה שלא נוצל עובר ליום הבא.",
+                            "כל יום מתווספים ${formatMoney(dailyCreditAgorot)}. מה שלא נוצל עובר ליום הבא.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -649,6 +658,13 @@ class MainActivity : ComponentActivity() {
 
         expenseEditing?.let { expense ->
             EditExpenseDialog(expense = expense, onDone = { expenseEditing = null })
+        }
+
+        if (showSettings) {
+            AmountsSettingsDialog(
+                canDismiss = store.isConfigured,
+                onDone = { showSettings = false },
+            )
         }
 
         pendingUpdate?.let { info ->
@@ -812,7 +828,7 @@ class MainActivity : ComponentActivity() {
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    "מתוך ${formatMoney(ExpenseStore.VACATION_POT_AGOROT)}",
+                    "מתוך ${formatMoney(vacationPotAgorot)}",
                     color = on.copy(alpha = 0.85f),
                     style = MaterialTheme.typography.bodySmall,
                 )
@@ -839,8 +855,72 @@ class MainActivity : ComponentActivity() {
     private fun categoryHint(category: ExpenseCategory): String? = when (category) {
         ExpenseCategory.PERSONAL -> null
         ExpenseCategory.VACATION ->
-            "הוצאות חופשה יורדות מקופה של ${ExpenseStore.VACATION_POT_SHEKELS} ₪, ולא מהקרדיט היומי."
+            "הוצאות חופשה יורדות מקופה של ${formatMoney(vacationPotAgorot)}, ולא מהקרדיט היומי."
         ExpenseCategory.HOME -> "הוצאות בית נשמרות בתיעוד, ולא יורדות מהקרדיט היומי."
+    }
+
+    private fun shekelsText(agorot: Int): String {
+        if (agorot == 0) return ""
+        val v = agorot / 100.0
+        return if (v == v.toLong().toDouble()) v.toLong().toString() else "%.2f".format(Locale.US, v)
+    }
+
+    @Composable
+    private fun AmountsSettingsDialog(canDismiss: Boolean, onDone: () -> Unit) {
+        var daily by remember { mutableStateOf(shekelsText(store.dailyCreditAgorot)) }
+        var vacation by remember { mutableStateOf(shekelsText(store.vacationPotAgorot)) }
+        var error by remember { mutableStateOf<String?>(null) }
+
+        fun filterAmount(s: String) = s.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' }
+
+        AlertDialog(
+            onDismissRequest = { if (canDismiss) onDone() },
+            title = { Text("הגדרת סכומים") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "הסכומים נשמרים רק בטלפון (וב-Drive הפרטי שלך), לא בקוד.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = daily,
+                        onValueChange = { daily = filterAmount(it); error = null },
+                        label = { Text("קרדיט יומי (₪)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    )
+                    OutlinedTextField(
+                        value = vacation,
+                        onValueChange = { vacation = filterAmount(it); error = null },
+                        label = { Text("קופת חופשה (₪)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    )
+                    error?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val d = daily.trim().replace(',', '.').toDoubleOrNull()
+                    val v = vacation.trim().replace(',', '.').toDoubleOrNull()
+                    if (d == null || d < 0 || v == null || v < 0) {
+                        error = "הזן סכומים תקינים"
+                        return@TextButton
+                    }
+                    store.setAmounts(d, v)
+                    refresh()
+                    syncDrive(showErrors = false)
+                    onDone()
+                }) { Text("שמור") }
+            },
+            dismissButton = if (canDismiss) {
+                { TextButton(onClick = onDone) { Text("ביטול") } }
+            } else {
+                null
+            },
+        )
     }
 
     @Composable
