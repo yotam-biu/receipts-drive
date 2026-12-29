@@ -165,7 +165,7 @@ class ExpenseStore(context: Context) {
 
     fun fuelState(): BudgetState {
         val today = LocalDate.now()
-        val epoch = LocalDate.parse(prefs.getString(KEY_FUEL_EPOCH, today))
+        val epoch = LocalDate.parse(prefs.getString(KEY_FUEL_EPOCH, null) ?: today.toString())
         return ledger(ExpenseCategory.FUEL, fuelBudgetAgorot, fuelPeriod, epoch, 0, today)
     }
 
@@ -176,7 +176,7 @@ class ExpenseStore(context: Context) {
             return BudgetState(vacationPotAgorot, period, vacationPotAgorot, vacationPotAgorot - spent)
         }
         val today = LocalDate.now()
-        val epoch = LocalDate.parse(prefs.getString(KEY_VACATION_EPOCH, today))
+        val epoch = LocalDate.parse(prefs.getString(KEY_VACATION_EPOCH, null) ?: today.toString())
         return ledger(ExpenseCategory.VACATION, vacationPotAgorot, period, epoch, 0, today)
     }
 
