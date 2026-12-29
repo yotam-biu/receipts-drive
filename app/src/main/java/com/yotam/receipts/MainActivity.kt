@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -91,14 +92,10 @@ class MainActivity : ComponentActivity() {
     private var remainingAgorot by mutableStateOf(0)
     private var openingAgorot by mutableStateOf(0)
     private var carriedAgorot by mutableStateOf(0)
-    private var vacationRemainingAgorot by mutableStateOf(0)
-    private var fuelRemainingAgorot by mutableStateOf(0)
-    private var fuelOpeningAgorot by mutableStateOf(0)
-    private var fuelCarriedAgorot by mutableStateOf(0)
     private var dailyCreditAgorot by mutableStateOf(0)
-    private var vacationPotAgorot by mutableStateOf(0)
-    private var fuelBudgetAgorot by mutableStateOf(0)
-    private var budgetPeriod by mutableStateOf(BudgetPeriod.DAY)
+    private var creditPeriod by mutableStateOf(BudgetPeriod.DAY)
+    private var fuelState by mutableStateOf(BudgetState(0, BudgetPeriod.DAY, 0, 0))
+    private var vacationState by mutableStateOf(BudgetState(0, BudgetPeriod.ONCE, 0, 0))
     private var showSettings by mutableStateOf(false)
     private var versionName by mutableStateOf("")
     private var updateMessage by mutableStateOf<String?>(null)
@@ -214,14 +211,10 @@ class MainActivity : ComponentActivity() {
         remainingAgorot = store.remainingPeriodAgorot()
         openingAgorot = store.openingPeriodAgorot()
         carriedAgorot = store.carriedOverAgorot()
-        vacationRemainingAgorot = store.vacationRemainingAgorot()
-        fuelRemainingAgorot = store.remainingFuelAgorot()
-        fuelOpeningAgorot = store.openingFuelAgorot()
-        fuelCarriedAgorot = store.carriedFuelAgorot()
         dailyCreditAgorot = store.dailyCreditAgorot
-        vacationPotAgorot = store.vacationPotAgorot
-        fuelBudgetAgorot = store.fuelBudgetAgorot
-        budgetPeriod = store.budgetPeriod
+        creditPeriod = store.creditPeriod
+        fuelState = store.fuelState()
+        vacationState = store.vacationState()
         if (!store.isConfigured) showSettings = true
         driveFolderUrl = driveSync.folderUrl
     }
@@ -546,15 +539,15 @@ class MainActivity : ComponentActivity() {
 
                     item {
                         Text(
-                            budgetPeriod.addedHint(formatMoney(dailyCreditAgorot)),
+                            creditPeriod.addedHint(formatMoney(dailyCreditAgorot)),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
 
                     item { RemainingCard(remainingAgorot, openingAgorot, carriedAgorot) }
-                    item { FuelCard(fuelRemainingAgorot, fuelOpeningAgorot, fuelCarriedAgorot) }
-                    item { VacationCard(vacationRemainingAgorot) }
+                    item { BudgetCard("דלק", fuelState, Color(0xFFFFF4D6), Color(0xFF8A5A00)) }
+                    item { BudgetCard("חופשה", vacationState, Color(0xFFE6F0FA), Color(0xFF1A4F80)) }
 
                     item {
                         OutlinedTextField(
@@ -793,7 +786,7 @@ class MainActivity : ComponentActivity() {
         ) {
             Column(Modifier.padding(16.dp)) {
                 Text(
-                    if (over) budgetPeriod.overLabel else budgetPeriod.remainingLabel,
+                    (if (over) "חריגה " else "נותר ") + creditPeriod.nowLabel,
                     color = on,
                     style = MaterialTheme.typography.labelLarge,
                 )
@@ -821,69 +814,39 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun FuelCard(remaining: Int, opening: Int, carried: Int) {
-        val over = remaining < 0
-        val container = if (over) Color(0xFFFFE8E6) else Color(0xFFFFF4D6)
-        val on = if (over) Color(0xFFB3261E) else Color(0xFF8A5A00)
+    private fun BudgetCard(name: String, state: BudgetState, okContainer: Color, okOn: Color) {
+        val over = state.remaining < 0
+        val container = if (over) Color(0xFFFFE8E6) else okContainer
+        val on = if (over) Color(0xFFB3261E) else okOn
         Card(
             colors = CardDefaults.cardColors(containerColor = container),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Column(Modifier.padding(16.dp)) {
                 Text(
-                    if (over) budgetPeriod.fuelOverLabel else budgetPeriod.fuelRemainingLabel,
+                    "$name · ${state.period.label} · " + if (over) "חריגה" else "נותר",
                     color = on,
                     style = MaterialTheme.typography.labelLarge,
                 )
                 Text(
-                    formatMoney(remaining),
+                    formatMoney(state.remaining),
                     color = on,
                     style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
-                    "מתוך ${formatMoney(opening)}",
+                    "מתוך ${formatMoney(state.opening)}",
                     color = on.copy(alpha = 0.85f),
                     style = MaterialTheme.typography.bodySmall,
                 )
-                if (carried != 0) {
-                    val carryLabel = if (carried > 0) {
-                        "כולל יתרה שעברה: ${formatMoney(carried)}"
+                if (state.carried != 0) {
+                    val carryLabel = if (state.carried > 0) {
+                        "כולל יתרה שעברה: ${formatMoney(state.carried)}"
                     } else {
-                        "אחרי חריגה קודמת: ${formatMoney(carried)}"
+                        "אחרי חריגה קודמת: ${formatMoney(state.carried)}"
                     }
                     Text(carryLabel, color = on.copy(alpha = 0.85f), style = MaterialTheme.typography.bodySmall)
                 }
-            }
-        }
-    }
-
-    @Composable
-    private fun VacationCard(remaining: Int) {
-        val over = remaining < 0
-        val container = if (over) Color(0xFFFFE8E6) else Color(0xFFE6F0FA)
-        val on = if (over) Color(0xFFB3261E) else Color(0xFF1A4F80)
-        Card(
-            colors = CardDefaults.cardColors(containerColor = container),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(Modifier.padding(16.dp)) {
-                Text(
-                    if (over) "חריגה מקופת החופשה" else "נותר בקופת החופשה",
-                    color = on,
-                    style = MaterialTheme.typography.labelLarge,
-                )
-                Text(
-                    formatMoney(remaining),
-                    color = on,
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    "מתוך ${formatMoney(vacationPotAgorot)}",
-                    color = on.copy(alpha = 0.85f),
-                    style = MaterialTheme.typography.bodySmall,
-                )
             }
         }
     }
@@ -907,9 +870,9 @@ class MainActivity : ComponentActivity() {
     private fun categoryHint(category: ExpenseCategory): String? = when (category) {
         ExpenseCategory.PERSONAL -> null
         ExpenseCategory.FUEL ->
-            "הוצאות דלק יורדות מתקציב של ${formatMoney(fuelBudgetAgorot)}, ולא מהקרדיט."
+            "הוצאות דלק יורדות מתקציב ${fuelState.period.label} של ${formatMoney(fuelState.amount)}, ולא מהקרדיט."
         ExpenseCategory.VACATION ->
-            "הוצאות חופשה יורדות מקופה של ${formatMoney(vacationPotAgorot)}, ולא מהקרדיט."
+            "הוצאות חופשה יורדות מתקציב ${vacationState.period.label} של ${formatMoney(vacationState.amount)}, ולא מהקרדיט."
         ExpenseCategory.HOME -> "הוצאות בית נשמרות בתיעוד, ולא יורדות מהקרדיט."
     }
 
@@ -920,54 +883,68 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun BudgetField(
+        name: String,
+        value: String,
+        onValue: (String) -> Unit,
+        period: BudgetPeriod,
+        onPeriod: (BudgetPeriod) -> Unit,
+        options: List<BudgetPeriod> = BudgetPeriod.recurring,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            OutlinedTextField(
+                value = value,
+                onValueChange = { onValue(it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' }) },
+                label = { Text("$name (₪)") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                options.forEach { option ->
+                    FilterChip(
+                        selected = period == option,
+                        onClick = { onPeriod(option) },
+                        label = { Text(option.label) },
+                    )
+                }
+            }
+        }
+    }
+
+    @Composable
     private fun AmountsSettingsDialog(canDismiss: Boolean, onDone: () -> Unit) {
-        var daily by remember { mutableStateOf(shekelsText(store.dailyCreditAgorot)) }
-        var vacation by remember { mutableStateOf(shekelsText(store.vacationPotAgorot)) }
+        var credit by remember { mutableStateOf(shekelsText(store.dailyCreditAgorot)) }
         var fuel by remember { mutableStateOf(shekelsText(store.fuelBudgetAgorot)) }
-        var period by remember { mutableStateOf(store.budgetPeriod) }
+        var vacation by remember { mutableStateOf(shekelsText(store.vacationPotAgorot)) }
+        var creditP by remember { mutableStateOf(store.creditPeriod) }
+        var fuelP by remember { mutableStateOf(store.fuelPeriod) }
+        var vacationP by remember { mutableStateOf(store.vacationPeriod) }
         var error by remember { mutableStateOf<String?>(null) }
 
-        fun filterAmount(s: String) = s.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' }
+        fun parse(s: String): Double? =
+            if (s.isBlank()) 0.0 else s.trim().replace(',', '.').toDoubleOrNull()?.takeIf { it >= 0 }
 
         AlertDialog(
             onDismissRequest = { if (canDismiss) onDone() },
-            title = { Text("הגדרת סכומים") },
+            title = { Text("הגדרת תקציבים") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     Text(
                         "הסכומים נשמרים רק בטלפון (וב-Drive הפרטי שלך), לא בקוד.",
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    Text("תקופת התקציב", style = MaterialTheme.typography.labelLarge)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        BudgetPeriod.entries.forEach { option ->
-                            FilterChip(
-                                selected = period == option,
-                                onClick = { period = option },
-                                label = { Text(option.label) },
-                            )
-                        }
-                    }
-                    OutlinedTextField(
-                        value = daily,
-                        onValueChange = { daily = filterAmount(it); error = null },
-                        label = { Text(period.creditFieldLabel) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    )
-                    OutlinedTextField(
-                        value = fuel,
-                        onValueChange = { fuel = filterAmount(it); error = null },
-                        label = { Text(period.fuelFieldLabel) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    )
-                    OutlinedTextField(
-                        value = vacation,
-                        onValueChange = { vacation = filterAmount(it); error = null },
-                        label = { Text("קופת חופשה (₪)") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    BudgetField("קרדיט", credit, { credit = it; error = null }, creditP, { creditP = it })
+                    BudgetField("דלק", fuel, { fuel = it; error = null }, fuelP, { fuelP = it })
+                    BudgetField(
+                        "חופשה", vacation, { vacation = it; error = null }, vacationP, { vacationP = it },
+                        options = BudgetPeriod.recurring + BudgetPeriod.ONCE,
                     )
                     error?.let {
                         Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -976,14 +953,14 @@ class MainActivity : ComponentActivity() {
             },
             confirmButton = {
                 TextButton(onClick = {
-                    val d = daily.trim().replace(',', '.').toDoubleOrNull()
-                    val v = vacation.trim().replace(',', '.').toDoubleOrNull()
-                    val f = fuel.trim().replace(',', '.').toDoubleOrNull() ?: 0.0
-                    if (d == null || d < 0 || v == null || v < 0 || f < 0) {
+                    val c = parse(credit)
+                    val f = parse(fuel)
+                    val v = parse(vacation)
+                    if (c == null || f == null || v == null) {
                         error = "הזן סכומים תקינים"
                         return@TextButton
                     }
-                    store.setAmounts(d, v, f, period)
+                    store.setAmounts(c, creditP, f, fuelP, v, vacationP)
                     refresh()
                     syncDrive(showErrors = false)
                     onDone()
