@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -90,8 +92,13 @@ class MainActivity : ComponentActivity() {
     private var openingAgorot by mutableStateOf(0)
     private var carriedAgorot by mutableStateOf(0)
     private var vacationRemainingAgorot by mutableStateOf(0)
+    private var fuelRemainingAgorot by mutableStateOf(0)
+    private var fuelOpeningAgorot by mutableStateOf(0)
+    private var fuelCarriedAgorot by mutableStateOf(0)
     private var dailyCreditAgorot by mutableStateOf(0)
     private var vacationPotAgorot by mutableStateOf(0)
+    private var fuelBudgetAgorot by mutableStateOf(0)
+    private var budgetPeriod by mutableStateOf(BudgetPeriod.DAY)
     private var showSettings by mutableStateOf(false)
     private var versionName by mutableStateOf("")
     private var updateMessage by mutableStateOf<String?>(null)
@@ -204,12 +211,17 @@ class MainActivity : ComponentActivity() {
         store.ensureSettled()
         expenses = store.forDay(selectedDay)
         monthTotals = store.totalsForMonth(calendarMonth)
-        remainingAgorot = store.remainingTodayAgorot()
-        openingAgorot = store.openingTodayAgorot()
+        remainingAgorot = store.remainingPeriodAgorot()
+        openingAgorot = store.openingPeriodAgorot()
         carriedAgorot = store.carriedOverAgorot()
         vacationRemainingAgorot = store.vacationRemainingAgorot()
+        fuelRemainingAgorot = store.remainingFuelAgorot()
+        fuelOpeningAgorot = store.openingFuelAgorot()
+        fuelCarriedAgorot = store.carriedFuelAgorot()
         dailyCreditAgorot = store.dailyCreditAgorot
         vacationPotAgorot = store.vacationPotAgorot
+        fuelBudgetAgorot = store.fuelBudgetAgorot
+        budgetPeriod = store.budgetPeriod
         if (!store.isConfigured) showSettings = true
         driveFolderUrl = driveSync.folderUrl
     }
@@ -534,13 +546,14 @@ class MainActivity : ComponentActivity() {
 
                     item {
                         Text(
-                            "כל יום מתווספים ${formatMoney(dailyCreditAgorot)}. מה שלא נוצל עובר ליום הבא.",
+                            budgetPeriod.addedHint(formatMoney(dailyCreditAgorot)),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
 
                     item { RemainingCard(remainingAgorot, openingAgorot, carriedAgorot) }
+                    item { FuelCard(fuelRemainingAgorot, fuelOpeningAgorot, fuelCarriedAgorot) }
                     item { VacationCard(vacationRemainingAgorot) }
 
                     item {
@@ -597,6 +610,7 @@ class MainActivity : ComponentActivity() {
                             Text(
                                 when (category) {
                                     ExpenseCategory.PERSONAL -> "רשום הוצאה"
+                                    ExpenseCategory.FUEL -> "רשום הוצאת דלק"
                                     ExpenseCategory.VACATION -> "רשום הוצאת חופשה"
                                     ExpenseCategory.HOME -> "רשום הוצאת בית"
                                 },
@@ -779,7 +793,7 @@ class MainActivity : ComponentActivity() {
         ) {
             Column(Modifier.padding(16.dp)) {
                 Text(
-                    if (over) "חריגה להיום" else "נותר להיום",
+                    if (over) budgetPeriod.overLabel else budgetPeriod.remainingLabel,
                     color = on,
                     style = MaterialTheme.typography.labelLarge,
                 )
@@ -787,6 +801,44 @@ class MainActivity : ComponentActivity() {
                     formatMoney(remaining),
                     color = on,
                     style = MaterialTheme.typography.displaySmall,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    "מתוך ${formatMoney(opening)}",
+                    color = on.copy(alpha = 0.85f),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                if (carried != 0) {
+                    val carryLabel = if (carried > 0) {
+                        "כולל יתרה שעברה: ${formatMoney(carried)}"
+                    } else {
+                        "אחרי חריגה קודמת: ${formatMoney(carried)}"
+                    }
+                    Text(carryLabel, color = on.copy(alpha = 0.85f), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun FuelCard(remaining: Int, opening: Int, carried: Int) {
+        val over = remaining < 0
+        val container = if (over) Color(0xFFFFE8E6) else Color(0xFFFFF4D6)
+        val on = if (over) Color(0xFFB3261E) else Color(0xFF8A5A00)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = container),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                Text(
+                    if (over) budgetPeriod.fuelOverLabel else budgetPeriod.fuelRemainingLabel,
+                    color = on,
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                Text(
+                    formatMoney(remaining),
+                    color = on,
+                    style = MaterialTheme.typography.headlineMedium,
                     fontWeight = FontWeight.Bold,
                 )
                 Text(
@@ -839,7 +891,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun CategoryChips(selected: ExpenseCategory, onSelect: (ExpenseCategory) -> Unit) {
         Row(
-            Modifier.fillMaxWidth(),
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             ExpenseCategory.entries.forEach { cat ->
@@ -854,9 +906,11 @@ class MainActivity : ComponentActivity() {
 
     private fun categoryHint(category: ExpenseCategory): String? = when (category) {
         ExpenseCategory.PERSONAL -> null
+        ExpenseCategory.FUEL ->
+            "הוצאות דלק יורדות מתקציב של ${formatMoney(fuelBudgetAgorot)}, ולא מהקרדיט."
         ExpenseCategory.VACATION ->
-            "הוצאות חופשה יורדות מקופה של ${formatMoney(vacationPotAgorot)}, ולא מהקרדיט היומי."
-        ExpenseCategory.HOME -> "הוצאות בית נשמרות בתיעוד, ולא יורדות מהקרדיט היומי."
+            "הוצאות חופשה יורדות מקופה של ${formatMoney(vacationPotAgorot)}, ולא מהקרדיט."
+        ExpenseCategory.HOME -> "הוצאות בית נשמרות בתיעוד, ולא יורדות מהקרדיט."
     }
 
     private fun shekelsText(agorot: Int): String {
@@ -869,6 +923,8 @@ class MainActivity : ComponentActivity() {
     private fun AmountsSettingsDialog(canDismiss: Boolean, onDone: () -> Unit) {
         var daily by remember { mutableStateOf(shekelsText(store.dailyCreditAgorot)) }
         var vacation by remember { mutableStateOf(shekelsText(store.vacationPotAgorot)) }
+        var fuel by remember { mutableStateOf(shekelsText(store.fuelBudgetAgorot)) }
+        var period by remember { mutableStateOf(store.budgetPeriod) }
         var error by remember { mutableStateOf<String?>(null) }
 
         fun filterAmount(s: String) = s.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' }
@@ -882,10 +938,27 @@ class MainActivity : ComponentActivity() {
                         "הסכומים נשמרים רק בטלפון (וב-Drive הפרטי שלך), לא בקוד.",
                         style = MaterialTheme.typography.bodySmall,
                     )
+                    Text("תקופת התקציב", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        BudgetPeriod.entries.forEach { option ->
+                            FilterChip(
+                                selected = period == option,
+                                onClick = { period = option },
+                                label = { Text(option.label) },
+                            )
+                        }
+                    }
                     OutlinedTextField(
                         value = daily,
                         onValueChange = { daily = filterAmount(it); error = null },
-                        label = { Text("קרדיט יומי (₪)") },
+                        label = { Text(period.creditFieldLabel) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    )
+                    OutlinedTextField(
+                        value = fuel,
+                        onValueChange = { fuel = filterAmount(it); error = null },
+                        label = { Text(period.fuelFieldLabel) },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     )
@@ -905,11 +978,12 @@ class MainActivity : ComponentActivity() {
                 TextButton(onClick = {
                     val d = daily.trim().replace(',', '.').toDoubleOrNull()
                     val v = vacation.trim().replace(',', '.').toDoubleOrNull()
-                    if (d == null || d < 0 || v == null || v < 0) {
+                    val f = fuel.trim().replace(',', '.').toDoubleOrNull() ?: 0.0
+                    if (d == null || d < 0 || v == null || v < 0 || f < 0) {
                         error = "הזן סכומים תקינים"
                         return@TextButton
                     }
-                    store.setAmounts(d, v)
+                    store.setAmounts(d, v, f, period)
                     refresh()
                     syncDrive(showErrors = false)
                     onDone()

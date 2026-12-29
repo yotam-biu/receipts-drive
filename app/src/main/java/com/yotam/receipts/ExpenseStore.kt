@@ -11,9 +11,65 @@ import java.time.format.DateTimeFormatter
 import java.util.UUID
 
 enum class ExpenseCategory(val label: String) {
-    PERSONAL("קרדיט יומי"), // נספר מול הקרדיט היומי
-    VACATION("חופשה"),      // יורד מקופת החופשה, לא מהקרדיט היומי
-    HOME("בית"),            // הוצאות לבית — לא יורדות מהקרדיט
+    PERSONAL("קרדיט"),
+    FUEL("דלק"),
+    VACATION("חופשה"),
+    HOME("בית"),
+}
+
+enum class BudgetPeriod(val label: String) {
+    DAY("יומי"),
+    WEEK("שבועי"),
+    MONTH("חודשי"),
+    ;
+
+    val creditFieldLabel: String
+        get() = when (this) {
+            DAY -> "קרדיט יומי (₪)"
+            WEEK -> "קרדיט שבועי (₪)"
+            MONTH -> "קרדיט חודשי (₪)"
+        }
+
+    val fuelFieldLabel: String
+        get() = when (this) {
+            DAY -> "תקציב דלק יומי (₪)"
+            WEEK -> "תקציב דלק שבועי (₪)"
+            MONTH -> "תקציב דלק חודשי (₪)"
+        }
+
+    val remainingLabel: String
+        get() = when (this) {
+            DAY -> "נותר להיום"
+            WEEK -> "נותר לשבוע"
+            MONTH -> "נותר לחודש"
+        }
+
+    val overLabel: String
+        get() = when (this) {
+            DAY -> "חריגה להיום"
+            WEEK -> "חריגה לשבוע"
+            MONTH -> "חריגה לחודש"
+        }
+
+    val fuelRemainingLabel: String
+        get() = when (this) {
+            DAY -> "נותר לדלק היום"
+            WEEK -> "נותר לדלק השבוע"
+            MONTH -> "נותר לדלק החודש"
+        }
+
+    val fuelOverLabel: String
+        get() = when (this) {
+            DAY -> "חריגה מתקציב הדלק להיום"
+            WEEK -> "חריגה מתקציב הדלק לשבוע"
+            MONTH -> "חריגה מתקציב הדלק לחודש"
+        }
+
+    fun addedHint(amountText: String): String = when (this) {
+        DAY -> "כל יום מתווספים $amountText. מה שלא נוצל עובר ליום הבא."
+        WEEK -> "כל שבוע מתווספים $amountText. מה שלא נוצל עובר לשבוע הבא."
+        MONTH -> "כל חודש מתווספים $amountText. מה שלא נוצל עובר לחודש הבא."
+    }
 }
 
 data class Expense(
@@ -28,6 +84,7 @@ data class Expense(
 
     val isHome: Boolean get() = category == ExpenseCategory.HOME
     val isPersonal: Boolean get() = category == ExpenseCategory.PERSONAL
+    val isFuel: Boolean get() = category == ExpenseCategory.FUEL
 }
 
 class ExpenseStore(context: Context) {
@@ -58,7 +115,6 @@ class ExpenseStore(context: Context) {
 
     fun delete(id: String) {
         save(all().filterNot { it.id == id })
-        // Recalculate after mutation so deleting yesterday restores today's carryover.
         ensureSettled()
     }
 
@@ -87,10 +143,21 @@ class ExpenseStore(context: Context) {
 
     val vacationPotAgorot: Int get() = prefs.getInt(KEY_VACATION_POT, 0)
 
-    fun setAmounts(dailyShekels: Double, vacationShekels: Double) {
+    val fuelBudgetAgorot: Int get() = prefs.getInt(KEY_FUEL_BUDGET, 0)
+
+    val budgetPeriod: BudgetPeriod
+        get() = when (prefs.getString(KEY_BUDGET_PERIOD, BudgetPeriod.DAY.name)) {
+            BudgetPeriod.WEEK.name -> BudgetPeriod.WEEK
+            BudgetPeriod.MONTH.name -> BudgetPeriod.MONTH
+            else -> BudgetPeriod.DAY
+        }
+
+    fun setAmounts(creditShekels: Double, vacationShekels: Double, fuelShekels: Double, period: BudgetPeriod) {
         prefs.edit()
-            .putInt(KEY_DAILY_CREDIT, Math.round(dailyShekels * 100).toInt())
+            .putInt(KEY_DAILY_CREDIT, Math.round(creditShekels * 100).toInt())
             .putInt(KEY_VACATION_POT, Math.round(vacationShekels * 100).toInt())
+            .putInt(KEY_FUEL_BUDGET, Math.round(fuelShekels * 100).toInt())
+            .putString(KEY_BUDGET_PERIOD, period.name)
             .apply()
         touchUpdatedAt()
         ensureSettled()
@@ -108,13 +175,13 @@ class ExpenseStore(context: Context) {
 
     data class DayTotal(
         val personalAgorot: Int,
+        val fuelAgorot: Int,
         val vacationAgorot: Int,
         val homeAgorot: Int,
     ) {
-        val totalAgorot: Int get() = personalAgorot + vacationAgorot + homeAgorot
+        val totalAgorot: Int get() = personalAgorot + fuelAgorot + vacationAgorot + homeAgorot
     }
 
-    /** Totals per day in [month], for calendar cells. */
     fun totalsForMonth(month: YearMonth): Map<LocalDate, DayTotal> {
         ensureSettled()
         val start = month.atDay(1)
@@ -123,6 +190,7 @@ class ExpenseStore(context: Context) {
         all().filter { it.day in start..end }.groupBy { it.day }.forEach { (day, list) ->
             map[day] = DayTotal(
                 personalAgorot = list.filter { it.isPersonal }.sumOf { it.amountAgorot },
+                fuelAgorot = list.filter { it.isFuel }.sumOf { it.amountAgorot },
                 vacationAgorot = list.filter { it.category == ExpenseCategory.VACATION }.sumOf { it.amountAgorot },
                 homeAgorot = list.filter { it.isHome }.sumOf { it.amountAgorot },
             )
@@ -130,64 +198,69 @@ class ExpenseStore(context: Context) {
         return map
     }
 
-    fun openingTodayAgorot(): Int {
+    fun openingPeriodAgorot(): Int {
         ensureSettled()
         return prefs.getInt(KEY_OPENING, dailyCreditAgorot)
     }
 
-    /** Only personal expenses reduce the daily credit. */
-    fun remainingTodayAgorot(): Int =
-        openingTodayAgorot() - today().filter { it.isPersonal }.sumOf { it.amountAgorot }
+    fun remainingPeriodAgorot(): Int =
+        openingPeriodAgorot() - spentInCurrentPeriod(ExpenseCategory.PERSONAL)
 
-    fun carriedOverAgorot(): Int = openingTodayAgorot() - dailyCreditAgorot
+    fun carriedOverAgorot(): Int = openingPeriodAgorot() - dailyCreditAgorot
+
+    fun openingFuelAgorot(): Int {
+        ensureSettled()
+        return prefs.getInt(KEY_FUEL_OPENING, fuelBudgetAgorot)
+    }
+
+    fun remainingFuelAgorot(): Int =
+        openingFuelAgorot() - spentInCurrentPeriod(ExpenseCategory.FUEL)
+
+    fun carriedFuelAgorot(): Int = openingFuelAgorot() - fuelBudgetAgorot
 
     fun localUpdatedAt(): Long = prefs.getLong(KEY_UPDATED_AT, 0L)
 
-    /**
-     * Always recompute today's opening from the epoch + current expenses.
-     * That way deleting/editing past personal expenses updates carryover immediately.
-     */
     fun ensureSettled() {
         val today = LocalDate.now()
         migrateEpochIfNeeded(today)
-        val daily = dailyCreditAgorot
+        val period = budgetPeriod
+        val credit = dailyCreditAgorot
+        val fuel = fuelBudgetAgorot
         val epoch = LocalDate.parse(prefs.getString(KEY_EPOCH_DAY, today.toString()))
-        // Epoch opening is stored as carryover on top of the daily credit, so changing
-        // the daily amount later applies consistently to every day.
-        var opening = prefs.getInt(KEY_EPOCH_CARRY, 0) + daily
+        var opening = prefs.getInt(KEY_EPOCH_CARRY, 0) + credit
+        var fuelOpening = prefs.getInt(KEY_FUEL_EPOCH_CARRY, 0) + fuel
         val expenses = all()
 
-        var day = epoch
-        while (day.isBefore(today)) {
-            val spent = expenses
-                .filter { it.day == day && it.isPersonal }
-                .sumOf { it.amountAgorot }
-            opening = opening - spent + daily
-            day = day.plusDays(1)
+        var start = periodStart(epoch, period)
+        val current = periodStart(today, period)
+        while (start.isBefore(current)) {
+            val next = nextPeriod(start, period)
+            opening = opening - spentBetween(expenses, start, next, ExpenseCategory.PERSONAL) + credit
+            fuelOpening = fuelOpening - spentBetween(expenses, start, next, ExpenseCategory.FUEL) + fuel
+            start = next
         }
 
         val prevOpening = prefs.getInt(KEY_OPENING, Int.MIN_VALUE)
+        val prevFuelOpening = prefs.getInt(KEY_FUEL_OPENING, Int.MIN_VALUE)
         val prevDay = prefs.getString(KEY_BALANCE_DAY, null)
+        val balanceKey = current.toString()
         prefs.edit()
-            .putString(KEY_BALANCE_DAY, today.toString())
+            .putString(KEY_BALANCE_DAY, balanceKey)
             .putInt(KEY_OPENING, opening)
+            .putInt(KEY_FUEL_OPENING, fuelOpening)
             .apply()
-        if (prevDay != today.toString() || prevOpening != opening) {
+        if (prevDay != balanceKey || prevOpening != opening || prevFuelOpening != fuelOpening) {
             touchUpdatedAt()
         }
     }
 
-    /**
-     * First-time / upgrade: anchor the ledger at the earliest known expense day
-     * (or today) with a fresh daily credit. Today's opening is then derived only
-     * from expenses, so past deletes/edits always flow into the current balance.
-     */
     private fun migrateEpochIfNeeded(today: LocalDate) {
         if (prefs.contains(KEY_EPOCH_DAY)) return
         val epochDay = all().minOfOrNull { it.day } ?: today
         prefs.edit()
             .putString(KEY_EPOCH_DAY, epochDay.toString())
             .putInt(KEY_EPOCH_CARRY, 0)
+            .putInt(KEY_FUEL_EPOCH_CARRY, 0)
             .apply()
     }
 
@@ -199,10 +272,13 @@ class ExpenseStore(context: Context) {
             .put("updatedAt", localUpdatedAt().takeIf { it > 0 } ?: System.currentTimeMillis())
             .put("balanceDay", prefs.getString(KEY_BALANCE_DAY, LocalDate.now().toString()))
             .put("openingAgorot", prefs.getInt(KEY_OPENING, dailyCreditAgorot))
+            .put("fuelOpeningAgorot", prefs.getInt(KEY_FUEL_OPENING, fuelBudgetAgorot))
             .put("expenses", arr)
         if (isConfigured) {
             json.put("dailyCreditAgorot", dailyCreditAgorot)
                 .put("vacationPotAgorot", vacationPotAgorot)
+                .put("fuelBudgetAgorot", fuelBudgetAgorot)
+                .put("budgetPeriod", budgetPeriod.name)
         }
         return json
     }
@@ -245,26 +321,47 @@ class ExpenseStore(context: Context) {
             )
         if (json.has("dailyCreditAgorot")) editor.putInt(KEY_DAILY_CREDIT, json.getInt("dailyCreditAgorot"))
         if (json.has("vacationPotAgorot")) editor.putInt(KEY_VACATION_POT, json.getInt("vacationPotAgorot"))
-        val daily = json.optInt("dailyCreditAgorot", dailyCreditAgorot)
+        if (json.has("fuelBudgetAgorot")) editor.putInt(KEY_FUEL_BUDGET, json.getInt("fuelBudgetAgorot"))
+        if (json.has("budgetPeriod")) editor.putString(KEY_BUDGET_PERIOD, json.getString("budgetPeriod"))
+        val credit = json.optInt("dailyCreditAgorot", dailyCreditAgorot)
+        val fuel = json.optInt("fuelBudgetAgorot", fuelBudgetAgorot)
         val balanceDay = json.optString("balanceDay", LocalDate.now().toString())
-        val opening = json.optInt("openingAgorot", daily)
-        // Treat the remote balance as a new epoch so local recalculation stays consistent.
+        val opening = json.optInt("openingAgorot", credit)
+        val fuelOpening = json.optInt("fuelOpeningAgorot", fuel)
         editor
             .putString(KEY_BALANCE_DAY, balanceDay)
             .putInt(KEY_OPENING, opening)
+            .putInt(KEY_FUEL_OPENING, fuelOpening)
             .putString(KEY_EPOCH_DAY, balanceDay)
-            .putInt(KEY_EPOCH_CARRY, opening - daily)
+            .putInt(KEY_EPOCH_CARRY, opening - credit)
+            .putInt(KEY_FUEL_EPOCH_CARRY, fuelOpening - fuel)
             .putLong(KEY_UPDATED_AT, remoteUpdated.takeIf { it > 0 } ?: System.currentTimeMillis())
         editor.apply()
         ensureSettled()
         return true
     }
 
+    private fun spentInCurrentPeriod(category: ExpenseCategory): Int {
+        val today = LocalDate.now()
+        val start = periodStart(today, budgetPeriod)
+        return spentBetween(all(), start, nextPeriod(start, budgetPeriod), category)
+    }
+
+    private fun spentBetween(
+        expenses: List<Expense>,
+        start: LocalDate,
+        endExclusive: LocalDate,
+        category: ExpenseCategory,
+    ): Int = expenses
+        .filter { it.category == category && !it.day.isBefore(start) && it.day.isBefore(endExclusive) }
+        .sumOf { it.amountAgorot }
+
     private fun expenseFromJson(o: JSONObject): Expense {
         val catRaw = o.optString("category", "PERSONAL")
         val category = when (catRaw.uppercase()) {
             "HOME", "בית" -> ExpenseCategory.HOME
             "VACATION", "חופשה" -> ExpenseCategory.VACATION
+            "FUEL", "דלק" -> ExpenseCategory.FUEL
             else -> ExpenseCategory.PERSONAL
         }
         return Expense(
@@ -301,12 +398,27 @@ class ExpenseStore(context: Context) {
         private const val PREFS = "daily_credit"
         private const val KEY_DAILY_CREDIT = "daily_credit_agorot"
         private const val KEY_VACATION_POT = "vacation_pot_agorot"
+        private const val KEY_FUEL_BUDGET = "fuel_budget_agorot"
+        private const val KEY_BUDGET_PERIOD = "budget_period"
         private const val KEY_EXPENSES = "expenses"
         private const val KEY_BALANCE_DAY = "balance_day"
         private const val KEY_OPENING = "opening_agorot"
+        private const val KEY_FUEL_OPENING = "fuel_opening_agorot"
         private const val KEY_EPOCH_DAY = "epoch_day"
         private const val KEY_EPOCH_CARRY = "epoch_carry_agorot"
+        private const val KEY_FUEL_EPOCH_CARRY = "fuel_epoch_carry_agorot"
         private const val KEY_UPDATED_AT = "updated_at"
+
+        fun periodStart(day: LocalDate, period: BudgetPeriod): LocalDate = when (period) {
+            BudgetPeriod.DAY -> day
+            BudgetPeriod.WEEK -> day.minusDays((day.dayOfWeek.value % 7).toLong())
+            BudgetPeriod.MONTH -> day.withDayOfMonth(1)
+        }
+
+        fun nextPeriod(start: LocalDate, period: BudgetPeriod): LocalDate = when (period) {
+            BudgetPeriod.DAY -> start.plusDays(1)
+            BudgetPeriod.WEEK -> start.plusWeeks(1)
+            BudgetPeriod.MONTH -> start.plusMonths(1)
+        }
     }
 }
-
