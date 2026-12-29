@@ -702,74 +702,109 @@ class MainActivity : ComponentActivity() {
         onBack: () -> Unit,
         onEditRequest: (Expense) -> Unit,
     ) {
-        Column(
+        val dayTitle = if (selectedDay == LocalDate.now()) {
+            "ההוצאות של היום"
+        } else {
+            "הוצאות ${selectedDay.format(dayTitleFormat)}"
+        }
+        LazyColumn(
             Modifier
                 .fillMaxSize()
                 .systemBarsPadding()
-                .padding(20.dp),
+                .padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 20.dp),
         ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(onClick = onBack) { Text("→ חזרה") }
-                Text(
-                    "לוח שנה",
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f),
+            item {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onBack) { Text("→ חזרה") }
+                    Text(
+                        "לוח שנה",
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            item {
+                MonthCalendar(
+                    month = calendarMonth,
+                    selectedDay = selectedDay,
+                    totals = monthTotals,
+                    onMonthChange = {
+                        calendarMonth = it
+                        monthTotals = store.totalsForMonth(it)
+                    },
+                    onDayClick = { day -> selectDay(day) },
+                    formatShekels = ::compactShekels,
                 )
             }
 
-            MonthCalendar(
-                month = calendarMonth,
-                selectedDay = selectedDay,
-                totals = monthTotals,
-                onMonthChange = {
-                    calendarMonth = it
-                    monthTotals = store.totalsForMonth(it)
-                },
-                onDayClick = { day -> selectDay(day) },
-                formatShekels = ::compactShekels,
-            )
+            item { MonthSummary() }
 
-            Text(
-                "לחץ על יום כדי לראות הוצאות, ועל הוצאה כדי לערוך אותה. הסכום בתא = סה״כ אותו יום.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            val dayTitle = if (selectedDay == LocalDate.now()) {
-                "ההוצאות של היום"
-            } else {
-                "הוצאות ${selectedDay.format(dayTitleFormat)}"
-            }
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(dayTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                if (selectedDay != LocalDate.now()) {
-                    TextButton(onClick = { selectDay(LocalDate.now()) }) { Text("היום") }
-                }
+            item {
+                Text(
+                    "לחץ על יום כדי לראות הוצאות, ועל הוצאה כדי לערוך אותה. הסכום בתא = סה״כ אותו יום.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
 
-            LazyColumn(
-                Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (expenses.isEmpty()) {
-                    item {
-                        Text(
-                            "אין הוצאות ביום הזה.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+            item {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(dayTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    if (selectedDay != LocalDate.now()) {
+                        TextButton(onClick = { selectDay(LocalDate.now()) }) { Text("היום") }
                     }
                 }
-                items(expenses, key = { it.id }) { expense ->
-                    ExpenseRow(expense = expense, onClick = { onEditRequest(expense) })
+            }
+
+            if (expenses.isEmpty()) {
+                item {
+                    Text(
+                        "אין הוצאות ביום הזה.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            items(expenses, key = { it.id }) { expense ->
+                ExpenseRow(expense = expense, onClick = { onEditRequest(expense) })
+            }
+        }
+    }
+
+    @Composable
+    private fun MonthSummary() {
+        val days = monthTotals.values
+        val byCategory = listOf(
+            ExpenseCategory.PERSONAL to days.sumOf { it.personalAgorot },
+            ExpenseCategory.FUEL to days.sumOf { it.fuelAgorot },
+            ExpenseCategory.VACATION to days.sumOf { it.vacationAgorot },
+            ExpenseCategory.HOME to days.sumOf { it.homeAgorot },
+        )
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("סה״כ הוצאות החודש", fontWeight = FontWeight.SemiBold)
+                    Text(formatMoney(byCategory.sumOf { it.second }), fontWeight = FontWeight.Bold)
+                }
+                byCategory.chunked(2).forEach { pair ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        pair.forEach { (category, total) ->
+                            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(category.label, style = MaterialTheme.typography.bodySmall)
+                                Text(formatMoney(total), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                            }
+                        }
+                    }
                 }
             }
         }
