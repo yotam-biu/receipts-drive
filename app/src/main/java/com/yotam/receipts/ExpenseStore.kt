@@ -128,6 +128,8 @@ class ExpenseStore(context: Context) {
 
     val healthBudgetAgorot: Int get() = prefs.getInt(KEY_HEALTH_BUDGET, 0)
 
+    val homeBudgetAgorot: Int get() = prefs.getInt(KEY_HOME_BUDGET, 0)
+
     val creditPeriod: BudgetPeriod
         get() = recurringPeriod(prefs.getString(KEY_CREDIT_PERIOD, null) ?: prefs.getString(KEY_BUDGET_PERIOD, null))
 
@@ -136,6 +138,9 @@ class ExpenseStore(context: Context) {
 
     val healthPeriod: BudgetPeriod
         get() = recurringPeriod(prefs.getString(KEY_HEALTH_PERIOD, null))
+
+    val homePeriod: BudgetPeriod
+        get() = recurringPeriod(prefs.getString(KEY_HOME_PERIOD, null))
 
     val vacationPeriod: BudgetPeriod
         get() = BudgetPeriod.parse(prefs.getString(KEY_VACATION_PERIOD, null), BudgetPeriod.ONCE)
@@ -150,12 +155,15 @@ class ExpenseStore(context: Context) {
         fuelPeriod: BudgetPeriod,
         healthShekels: Double,
         healthPeriod: BudgetPeriod,
+        homeShekels: Double,
+        homePeriod: BudgetPeriod,
         vacationShekels: Double,
         vacationPeriod: BudgetPeriod,
     ) {
         val today = LocalDate.now().toString()
         val fuel = Math.round(fuelShekels * 100).toInt()
         val health = Math.round(healthShekels * 100).toInt()
+        val home = Math.round(homeShekels * 100).toInt()
         val editor = prefs.edit()
             .putInt(KEY_DAILY_CREDIT, Math.round(creditShekels * 100).toInt())
             .putString(KEY_CREDIT_PERIOD, creditPeriod.name)
@@ -163,11 +171,14 @@ class ExpenseStore(context: Context) {
             .putString(KEY_FUEL_PERIOD, fuelPeriod.name)
             .putInt(KEY_HEALTH_BUDGET, health)
             .putString(KEY_HEALTH_PERIOD, healthPeriod.name)
+            .putInt(KEY_HOME_BUDGET, home)
+            .putString(KEY_HOME_PERIOD, homePeriod.name)
             .putInt(KEY_VACATION_POT, Math.round(vacationShekels * 100).toInt())
             .putString(KEY_VACATION_PERIOD, vacationPeriod.name)
         // New recurring budgets start in the current period instead of accruing for past days.
         if (fuel > 0 && !prefs.contains(KEY_FUEL_EPOCH)) editor.putString(KEY_FUEL_EPOCH, today)
         if (health > 0 && !prefs.contains(KEY_HEALTH_EPOCH)) editor.putString(KEY_HEALTH_EPOCH, today)
+        if (home > 0 && !prefs.contains(KEY_HOME_EPOCH)) editor.putString(KEY_HOME_EPOCH, today)
         if (vacationPeriod != BudgetPeriod.ONCE && this.vacationPeriod == BudgetPeriod.ONCE) {
             editor.putString(KEY_VACATION_EPOCH, today)
         }
@@ -186,6 +197,12 @@ class ExpenseStore(context: Context) {
         val today = LocalDate.now()
         val epoch = LocalDate.parse(prefs.getString(KEY_HEALTH_EPOCH, null) ?: today.toString())
         return ledger(ExpenseCategory.HEALTH, healthBudgetAgorot, healthPeriod, epoch, 0, today)
+    }
+
+    fun homeState(): BudgetState {
+        val today = LocalDate.now()
+        val epoch = LocalDate.parse(prefs.getString(KEY_HOME_EPOCH, null) ?: today.toString())
+        return ledger(ExpenseCategory.HOME, homeBudgetAgorot, homePeriod, epoch, 0, today)
     }
 
     fun vacationState(): BudgetState {
@@ -278,6 +295,9 @@ class ExpenseStore(context: Context) {
         if (healthBudgetAgorot > 0 && !prefs.contains(KEY_HEALTH_EPOCH)) {
             prefs.edit().putString(KEY_HEALTH_EPOCH, today.toString()).apply()
         }
+        if (homeBudgetAgorot > 0 && !prefs.contains(KEY_HOME_EPOCH)) {
+            prefs.edit().putString(KEY_HOME_EPOCH, today.toString()).apply()
+        }
         val period = creditPeriod
         val epoch = LocalDate.parse(prefs.getString(KEY_EPOCH_DAY, today.toString()))
         val opening = ledger(
@@ -318,12 +338,15 @@ class ExpenseStore(context: Context) {
                 .put("vacationPotAgorot", vacationPotAgorot)
                 .put("fuelBudgetAgorot", fuelBudgetAgorot)
                 .put("healthBudgetAgorot", healthBudgetAgorot)
+                .put("homeBudgetAgorot", homeBudgetAgorot)
                 .put("creditPeriod", creditPeriod.name)
                 .put("fuelPeriod", fuelPeriod.name)
                 .put("healthPeriod", healthPeriod.name)
+                .put("homePeriod", homePeriod.name)
                 .put("vacationPeriod", vacationPeriod.name)
             prefs.getString(KEY_FUEL_EPOCH, null)?.let { json.put("fuelEpochDay", it) }
             prefs.getString(KEY_HEALTH_EPOCH, null)?.let { json.put("healthEpochDay", it) }
+            prefs.getString(KEY_HOME_EPOCH, null)?.let { json.put("homeEpochDay", it) }
             prefs.getString(KEY_VACATION_EPOCH, null)?.let { json.put("vacationEpochDay", it) }
         }
         return json
@@ -369,12 +392,14 @@ class ExpenseStore(context: Context) {
         if (json.has("vacationPotAgorot")) editor.putInt(KEY_VACATION_POT, json.getInt("vacationPotAgorot"))
         if (json.has("fuelBudgetAgorot")) editor.putInt(KEY_FUEL_BUDGET, json.getInt("fuelBudgetAgorot"))
         if (json.has("healthBudgetAgorot")) editor.putInt(KEY_HEALTH_BUDGET, json.getInt("healthBudgetAgorot"))
+        if (json.has("homeBudgetAgorot")) editor.putInt(KEY_HOME_BUDGET, json.getInt("homeBudgetAgorot"))
         val legacyPeriod = json.optString("budgetPeriod", BudgetPeriod.DAY.name)
         editor.putString(KEY_CREDIT_PERIOD, json.optString("creditPeriod", legacyPeriod))
         editor.putString(KEY_FUEL_PERIOD, json.optString("fuelPeriod", legacyPeriod))
         editor.putString(KEY_HEALTH_PERIOD, json.optString("healthPeriod", BudgetPeriod.DAY.name))
+        editor.putString(KEY_HOME_PERIOD, json.optString("homePeriod", BudgetPeriod.DAY.name))
         editor.putString(KEY_VACATION_PERIOD, json.optString("vacationPeriod", BudgetPeriod.ONCE.name))
-        for ((field, key) in listOf("fuelEpochDay" to KEY_FUEL_EPOCH, "healthEpochDay" to KEY_HEALTH_EPOCH, "vacationEpochDay" to KEY_VACATION_EPOCH)) {
+        for ((field, key) in listOf("fuelEpochDay" to KEY_FUEL_EPOCH, "healthEpochDay" to KEY_HEALTH_EPOCH, "homeEpochDay" to KEY_HOME_EPOCH, "vacationEpochDay" to KEY_VACATION_EPOCH)) {
             val value = json.optString(field, "")
             if (value.isNotBlank()) editor.putString(key, value) else editor.remove(key)
         }
@@ -446,13 +471,16 @@ class ExpenseStore(context: Context) {
         private const val KEY_VACATION_POT = "vacation_pot_agorot"
         private const val KEY_FUEL_BUDGET = "fuel_budget_agorot"
         private const val KEY_HEALTH_BUDGET = "health_budget_agorot"
+        private const val KEY_HOME_BUDGET = "home_budget_agorot"
         private const val KEY_BUDGET_PERIOD = "budget_period"
         private const val KEY_CREDIT_PERIOD = "credit_period"
         private const val KEY_FUEL_PERIOD = "fuel_period"
         private const val KEY_HEALTH_PERIOD = "health_period"
+        private const val KEY_HOME_PERIOD = "home_period"
         private const val KEY_VACATION_PERIOD = "vacation_period"
         private const val KEY_FUEL_EPOCH = "fuel_epoch_day"
         private const val KEY_HEALTH_EPOCH = "health_epoch_day"
+        private const val KEY_HOME_EPOCH = "home_epoch_day"
         private const val KEY_VACATION_EPOCH = "vacation_epoch_day"
         private const val KEY_EXPENSES = "expenses"
         private const val KEY_BALANCE_DAY = "balance_day"

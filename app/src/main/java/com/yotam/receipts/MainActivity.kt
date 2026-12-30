@@ -96,6 +96,7 @@ class MainActivity : ComponentActivity() {
     private var creditPeriod by mutableStateOf(BudgetPeriod.DAY)
     private var fuelState by mutableStateOf(BudgetState(0, BudgetPeriod.DAY, 0, 0))
     private var healthState by mutableStateOf(BudgetState(0, BudgetPeriod.DAY, 0, 0))
+    private var homeState by mutableStateOf(BudgetState(0, BudgetPeriod.DAY, 0, 0))
     private var vacationState by mutableStateOf(BudgetState(0, BudgetPeriod.ONCE, 0, 0))
     private var showSettings by mutableStateOf(false)
     private var versionName by mutableStateOf("")
@@ -216,6 +217,7 @@ class MainActivity : ComponentActivity() {
         creditPeriod = store.creditPeriod
         fuelState = store.fuelState()
         healthState = store.healthState()
+        homeState = store.homeState()
         vacationState = store.vacationState()
         if (!store.isConfigured) showSettings = true
         driveFolderUrl = driveSync.folderUrl
@@ -476,6 +478,7 @@ class MainActivity : ComponentActivity() {
         var formError by remember { mutableStateOf<String?>(null) }
         var category by remember { mutableStateOf(ExpenseCategory.PERSONAL) }
         var expenseEditing by remember { mutableStateOf<Expense?>(null) }
+        var showBudgets by remember { mutableStateOf(false) }
 
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             if (showCalendar) {
@@ -548,9 +551,23 @@ class MainActivity : ComponentActivity() {
                     }
 
                     item { RemainingCard(remainingAgorot, openingAgorot, carriedAgorot) }
-                    item { BudgetCard("דלק", fuelState, Color(0xFFFFF4D6), Color(0xFF8A5A00)) }
-                    item { BudgetCard("בריאות", healthState, Color(0xFFE5F6F3), Color(0xFF0F6B5C)) }
-                    item { BudgetCard("חופשה", vacationState, Color(0xFFE6F0FA), Color(0xFF1A4F80)) }
+                    item {
+                        TextButton(onClick = { showBudgets = !showBudgets }) {
+                            Text(if (showBudgets) "הסתר תקציבים" else "הצג תקציבים")
+                        }
+                    }
+                    if (showBudgets) {
+                        item { BudgetCard("דלק", fuelState, Color(0xFFFFF4D6), Color(0xFF8A5A00)) }
+                        item { BudgetCard("בריאות", healthState, Color(0xFFE5F6F3), Color(0xFF0F6B5C)) }
+                        item {
+                            if (homeState.amount > 0) {
+                                BudgetCard("בית", homeState, Color(0xFFF3EEE6), Color(0xFF6B4F2A))
+                            } else {
+                                HomeSpendCard(homeState)
+                            }
+                        }
+                        item { BudgetCard("חופשה", vacationState, Color(0xFFE6F0FA), Color(0xFF1A4F80)) }
+                    }
 
                     item {
                         OutlinedTextField(
@@ -854,6 +871,34 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun HomeSpendCard(state: BudgetState) {
+        val spent = state.opening - state.remaining
+        Card(
+            colors = CardDefaults.cardColors(containerColor = Color(0xFFF3EEE6)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                Text(
+                    "בית · ${state.period.label} · הוצא",
+                    color = Color(0xFF6B4F2A),
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                Text(
+                    formatMoney(spent),
+                    color = Color(0xFF6B4F2A),
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    "עדיין אין תקציב בית. אפשר להגדיר אותו בהגדרות.",
+                    color = Color(0xFF6B4F2A).copy(alpha = 0.85f),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
+    }
+
+    @Composable
     private fun BudgetCard(name: String, state: BudgetState, okContainer: Color, okOn: Color) {
         val over = state.remaining < 0
         val container = if (over) Color(0xFFFFE8E6) else okContainer
@@ -915,7 +960,11 @@ class MainActivity : ComponentActivity() {
             "הוצאות בריאות יורדות מתקציב ${healthState.period.label} של ${formatMoney(healthState.amount)}, ולא מהקרדיט."
         ExpenseCategory.VACATION ->
             "הוצאות חופשה יורדות מתקציב ${vacationState.period.label} של ${formatMoney(vacationState.amount)}, ולא מהקרדיט."
-        ExpenseCategory.HOME -> "הוצאות בית נשמרות בתיעוד, ולא יורדות מהקרדיט."
+        ExpenseCategory.HOME -> if (homeState.amount > 0) {
+            "הוצאות בית יורדות מתקציב ${homeState.period.label} של ${formatMoney(homeState.amount)}, ולא מהקרדיט."
+        } else {
+            "הוצאות בית נשמרות בתיעוד, ולא יורדות מהקרדיט."
+        }
     }
 
     private fun shekelsText(agorot: Int): String {
@@ -962,10 +1011,12 @@ class MainActivity : ComponentActivity() {
         var credit by remember { mutableStateOf(shekelsText(store.dailyCreditAgorot)) }
         var fuel by remember { mutableStateOf(shekelsText(store.fuelBudgetAgorot)) }
         var health by remember { mutableStateOf(shekelsText(store.healthBudgetAgorot)) }
+        var home by remember { mutableStateOf(shekelsText(store.homeBudgetAgorot)) }
         var vacation by remember { mutableStateOf(shekelsText(store.vacationPotAgorot)) }
         var creditP by remember { mutableStateOf(store.creditPeriod) }
         var fuelP by remember { mutableStateOf(store.fuelPeriod) }
         var healthP by remember { mutableStateOf(store.healthPeriod) }
+        var homeP by remember { mutableStateOf(store.homePeriod) }
         var vacationP by remember { mutableStateOf(store.vacationPeriod) }
         var error by remember { mutableStateOf<String?>(null) }
 
@@ -987,6 +1038,7 @@ class MainActivity : ComponentActivity() {
                     BudgetField("קרדיט", credit, { credit = it; error = null }, creditP, { creditP = it })
                     BudgetField("דלק", fuel, { fuel = it; error = null }, fuelP, { fuelP = it })
                     BudgetField("בריאות", health, { health = it; error = null }, healthP, { healthP = it })
+                    BudgetField("בית", home, { home = it; error = null }, homeP, { homeP = it })
                     BudgetField(
                         "חופשה", vacation, { vacation = it; error = null }, vacationP, { vacationP = it },
                         options = BudgetPeriod.recurring + BudgetPeriod.ONCE,
@@ -1001,12 +1053,13 @@ class MainActivity : ComponentActivity() {
                     val c = parse(credit)
                     val f = parse(fuel)
                     val h = parse(health)
+                    val m = parse(home)
                     val v = parse(vacation)
-                    if (c == null || f == null || h == null || v == null) {
+                    if (c == null || f == null || h == null || m == null || v == null) {
                         error = "הזן סכומים תקינים"
                         return@TextButton
                     }
-                    store.setAmounts(c, creditP, f, fuelP, h, healthP, v, vacationP)
+                    store.setAmounts(c, creditP, f, fuelP, h, healthP, m, homeP, v, vacationP)
                     refresh()
                     syncDrive(showErrors = false)
                     onDone()
