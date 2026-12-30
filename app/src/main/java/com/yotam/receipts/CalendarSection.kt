@@ -106,6 +106,7 @@ fun MonthCalendar(
                                 hasHome = (total?.homeAgorot ?: 0) > 0,
                                 hasVacation = (total?.vacationAgorot ?: 0) > 0,
                                 hasFuel = (total?.fuelAgorot ?: 0) > 0,
+                                hasHealth = (total?.healthAgorot ?: 0) > 0,
                                 onClick = { onDayClick(date) },
                                 modifier = Modifier.weight(1f),
                             )
@@ -128,6 +129,7 @@ private fun DayCell(
     hasHome: Boolean,
     hasVacation: Boolean,
     hasFuel: Boolean,
+    hasHealth: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -178,6 +180,7 @@ private fun DayCell(
         }
         val marks = buildString {
             if (hasFuel) append("ד")
+            if (hasHealth) append("ר")
             if (hasVacation) append("ח")
             if (hasHome) append("ב")
         }

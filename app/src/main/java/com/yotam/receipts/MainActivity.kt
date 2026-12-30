@@ -95,6 +95,7 @@ class MainActivity : ComponentActivity() {
     private var dailyCreditAgorot by mutableStateOf(0)
     private var creditPeriod by mutableStateOf(BudgetPeriod.DAY)
     private var fuelState by mutableStateOf(BudgetState(0, BudgetPeriod.DAY, 0, 0))
+    private var healthState by mutableStateOf(BudgetState(0, BudgetPeriod.DAY, 0, 0))
     private var vacationState by mutableStateOf(BudgetState(0, BudgetPeriod.ONCE, 0, 0))
     private var showSettings by mutableStateOf(false)
     private var versionName by mutableStateOf("")
@@ -214,6 +215,7 @@ class MainActivity : ComponentActivity() {
         dailyCreditAgorot = store.dailyCreditAgorot
         creditPeriod = store.creditPeriod
         fuelState = store.fuelState()
+        healthState = store.healthState()
         vacationState = store.vacationState()
         if (!store.isConfigured) showSettings = true
         driveFolderUrl = driveSync.folderUrl
@@ -547,6 +549,7 @@ class MainActivity : ComponentActivity() {
 
                     item { RemainingCard(remainingAgorot, openingAgorot, carriedAgorot) }
                     item { BudgetCard("דלק", fuelState, Color(0xFFFFF4D6), Color(0xFF8A5A00)) }
+                    item { BudgetCard("בריאות", healthState, Color(0xFFE5F6F3), Color(0xFF0F6B5C)) }
                     item { BudgetCard("חופשה", vacationState, Color(0xFFE6F0FA), Color(0xFF1A4F80)) }
 
                     item {
@@ -604,6 +607,7 @@ class MainActivity : ComponentActivity() {
                                 when (category) {
                                     ExpenseCategory.PERSONAL -> "רשום הוצאה"
                                     ExpenseCategory.FUEL -> "רשום הוצאת דלק"
+                                    ExpenseCategory.HEALTH -> "רשום הוצאת בריאות"
                                     ExpenseCategory.VACATION -> "רשום הוצאת חופשה"
                                     ExpenseCategory.HOME -> "רשום הוצאת בית"
                                 },
@@ -787,6 +791,7 @@ class MainActivity : ComponentActivity() {
         val byCategory = listOf(
             ExpenseCategory.PERSONAL to days.sumOf { it.personalAgorot },
             ExpenseCategory.FUEL to days.sumOf { it.fuelAgorot },
+            ExpenseCategory.HEALTH to days.sumOf { it.healthAgorot },
             ExpenseCategory.VACATION to days.sumOf { it.vacationAgorot },
             ExpenseCategory.HOME to days.sumOf { it.homeAgorot },
         )
@@ -906,6 +911,8 @@ class MainActivity : ComponentActivity() {
         ExpenseCategory.PERSONAL -> null
         ExpenseCategory.FUEL ->
             "הוצאות דלק יורדות מתקציב ${fuelState.period.label} של ${formatMoney(fuelState.amount)}, ולא מהקרדיט."
+        ExpenseCategory.HEALTH ->
+            "הוצאות בריאות יורדות מתקציב ${healthState.period.label} של ${formatMoney(healthState.amount)}, ולא מהקרדיט."
         ExpenseCategory.VACATION ->
             "הוצאות חופשה יורדות מתקציב ${vacationState.period.label} של ${formatMoney(vacationState.amount)}, ולא מהקרדיט."
         ExpenseCategory.HOME -> "הוצאות בית נשמרות בתיעוד, ולא יורדות מהקרדיט."
@@ -954,9 +961,11 @@ class MainActivity : ComponentActivity() {
     private fun AmountsSettingsDialog(canDismiss: Boolean, onDone: () -> Unit) {
         var credit by remember { mutableStateOf(shekelsText(store.dailyCreditAgorot)) }
         var fuel by remember { mutableStateOf(shekelsText(store.fuelBudgetAgorot)) }
+        var health by remember { mutableStateOf(shekelsText(store.healthBudgetAgorot)) }
         var vacation by remember { mutableStateOf(shekelsText(store.vacationPotAgorot)) }
         var creditP by remember { mutableStateOf(store.creditPeriod) }
         var fuelP by remember { mutableStateOf(store.fuelPeriod) }
+        var healthP by remember { mutableStateOf(store.healthPeriod) }
         var vacationP by remember { mutableStateOf(store.vacationPeriod) }
         var error by remember { mutableStateOf<String?>(null) }
 
@@ -977,6 +986,7 @@ class MainActivity : ComponentActivity() {
                     )
                     BudgetField("קרדיט", credit, { credit = it; error = null }, creditP, { creditP = it })
                     BudgetField("דלק", fuel, { fuel = it; error = null }, fuelP, { fuelP = it })
+                    BudgetField("בריאות", health, { health = it; error = null }, healthP, { healthP = it })
                     BudgetField(
                         "חופשה", vacation, { vacation = it; error = null }, vacationP, { vacationP = it },
                         options = BudgetPeriod.recurring + BudgetPeriod.ONCE,
@@ -990,12 +1000,13 @@ class MainActivity : ComponentActivity() {
                 TextButton(onClick = {
                     val c = parse(credit)
                     val f = parse(fuel)
+                    val h = parse(health)
                     val v = parse(vacation)
-                    if (c == null || f == null || v == null) {
+                    if (c == null || f == null || h == null || v == null) {
                         error = "הזן סכומים תקינים"
                         return@TextButton
                     }
-                    store.setAmounts(c, creditP, f, fuelP, v, vacationP)
+                    store.setAmounts(c, creditP, f, fuelP, h, healthP, v, vacationP)
                     refresh()
                     syncDrive(showErrors = false)
                     onDone()
